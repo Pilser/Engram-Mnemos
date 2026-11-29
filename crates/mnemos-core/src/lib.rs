@@ -9,6 +9,7 @@ pub mod edges;
 pub mod error;
 pub mod math;
 pub mod nodes;
+pub mod transport;
 pub mod types;
 
 pub use config::*;
@@ -16,4 +17,5 @@ pub use edges::*;
 pub use error::*;
 pub use math::*;
 pub use nodes::*;
+pub use transport::*;
 pub use types::*;

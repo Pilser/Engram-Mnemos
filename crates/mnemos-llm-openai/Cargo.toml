@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 [dependencies]
 mnemos-core = { workspace = true }
+mnemos-decision-gateway = { workspace = true }
 mnemos-llm-trait = { path = "../mnemos-llm-trait" }
 mnemos-telemetry = { path = "../mnemos-telemetry" }
 reqwest = { workspace = true }

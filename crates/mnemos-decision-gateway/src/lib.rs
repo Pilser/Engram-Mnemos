@@ -17,14 +17,17 @@ mod gateway;
 mod mock;
 mod retry;
 mod systemone;
+mod transport;
 mod types;
 
 pub use cache::{cache_key, to_hex};
 pub use error::{GatewayError, Result};
 pub use gateway::Gateway;
 pub use mock::MockProvider;
-pub use systemone::{
-    HttpResponse, HttpTransport, ProviderOptions, ReqwestTransport, SystemOneProvider,
+pub use systemone::{HttpResponse, HttpTransport, ProviderOptions, SystemOneProvider};
+pub use transport::{
+    host_from_base, instance_headers, transport_from_base, transport_from_base_with_timeout,
+    ProviderHttpTransport, TcpTransport, UnixTransport,
 };
 pub use types::{
     Answer, AnswerValue, CriteriaText, DecisionKind, DecisionProvider, DecisionRequest, Question,

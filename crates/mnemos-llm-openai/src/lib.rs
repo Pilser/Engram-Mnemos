@@ -1,31 +1,44 @@
 //! `OpenAI`-compatible chat provider (`OpenAI`, `Groq`, `Together`, `Ollama`).
 //!
-//! POSTs to `{base_url}/chat/completions` (Chat Completions API).
+//! POSTs to `/chat/completions` (Chat Completions API) through the shared
+//! [`ProviderTransport`] — TCP today, an HTTP-over-Unix socket in the wrapper
+//! deployment. The wire body and retry policy are unchanged.
 
 use async_trait::async_trait;
-use mnemos_core::{LlmConfig, MnemosError, Result};
+use mnemos_core::{
+    ErrorTransport, LlmConfig, MnemosError, Result, TransportConfig, TransportError,
+};
+use mnemos_decision_gateway::{host_from_base, instance_headers, transport_from_base, ProviderTransport};
 
 /// Chat client for any OpenAI-compatible `/chat/completions` endpoint.
 pub struct OpenAiCompatibleProvider {
-    client: reqwest::Client,
-    api_key: String,
+    transport: Box<dyn ProviderTransport>,
     base_url: String,
     model: String,
 }
 
 impl OpenAiCompatibleProvider {
     /// Build from explicit parts; trailing `/`s are stripped from `base_url`.
+    ///
+    /// A socket base URL needs its routing host either in a `?host=` query on
+    /// `base_url` or in `MNEMOS_LLM_HOST_HEADER`. A malformed base URL is kept
+    /// as an [`ErrorTransport`] so construction stays infallible.
+    #[must_use]
     pub fn new(
         model: impl Into<String>,
         base_url: impl Into<String>,
         api_key: impl Into<String>,
     ) -> Self {
-        Self {
-            client: reqwest::Client::new(),
-            api_key: api_key.into(),
-            base_url: base_url.into().trim_end_matches('/').to_owned(),
-            model: model.into(),
-        }
+        let base = base_url.into().trim_end_matches('/').to_owned();
+        let host_header = std::env::var("MNEMOS_LLM_HOST_HEADER")
+            .ok()
+            .filter(|host| !host.trim().is_empty())
+            .unwrap_or_else(|| host_from_base(&base));
+        let instance_id = TransportConfig::default().instance_id;
+        let headers = instance_headers(&api_key, &host_header, &instance_id);
+        let transport = transport_from_base(&base, &host_header, headers)
+            .unwrap_or_else(|err| Box::new(ErrorTransport::new(err.to_string())) as Box<dyn ProviderTransport>);
+        Self { transport, base_url: base, model: model.into() }
     }
 
     /// Build from unified [`LlmConfig`].
@@ -34,21 +47,39 @@ impl OpenAiCompatibleProvider {
         Self::new(config.model.clone(), config.base_url.clone(), config.api_key.clone())
     }
 
+    /// Build with an injected transport (socket mode / tests). Auth, routing
+    /// host and instance identity are already on that transport.
+    #[must_use]
+    pub fn with_transport(model: impl Into<String>, transport: Box<dyn ProviderTransport>) -> Self {
+        Self { transport, base_url: String::new(), model: model.into() }
+    }
+
+    /// Build from config with an injected transport.
+    #[must_use]
+    pub fn from_config_with_transport(
+        config: &LlmConfig,
+        transport: Box<dyn ProviderTransport>,
+    ) -> Self {
+        Self::with_transport(config.model.clone(), transport)
+    }
+
     /// Model sent in the `model` field.
     #[must_use]
     pub fn model(&self) -> &str {
         &self.model
     }
 
-    /// Normalized base URL (no trailing slash).
+    /// Configured base URL (no trailing slash). Not used to dial — the
+    /// transport owns the connection.
     #[must_use]
     pub fn base_url(&self) -> &str {
         &self.base_url
     }
 
-    /// Full chat-completions endpoint URL.
-    fn chat_url(&self) -> String {
-        format!("{}/chat/completions", self.base_url)
+    /// Chat-completions path, relative to the transport's base.
+    #[must_use]
+    pub fn chat_path() -> &'static str {
+        "/chat/completions"
     }
 
     /// POST `messages` and return the assistant text.
@@ -81,11 +112,7 @@ impl OpenAiCompatibleProvider {
         if json_mode {
             body["response_format"] = serde_json::json!({"type": "json_object"});
         }
-        let mut req = self.client.post(self.chat_url()).json(&body);
-        if !self.api_key.is_empty() {
-            req = req.bearer_auth(&self.api_key);
-        }
-        let out = self.send_and_extract(req).await;
+        let out = self.send_and_extract(Self::chat_path(), &body).await;
         mnemos_telemetry::global().record_with_latency(
             "mnemos-llm-openai",
             if json_mode { "llm.chat_json" } else { "llm.chat" },
@@ -98,63 +125,36 @@ impl OpenAiCompatibleProvider {
         out
     }
 
-    /// Send a prepared request and extract the assistant text.
+    /// Send one JSON body through the transport and extract the assistant text.
     ///
-    /// Retries transient failures (network errors, 429, 5xx) with
+    /// Retries transient failures (network errors, 429, 408, 5xx) with
     /// exponential backoff. Client errors (400, 401, 403, 404) are not
     /// retried. Max retries configurable via `MNEMOS_LLM_MAX_RETRIES`
-    /// (default 3).
-    async fn send_and_extract(
-        &self,
-        req: reqwest::RequestBuilder,
-    ) -> Result<String> {
+    /// (default 3). Status codes arrive typed from the transport, so the
+    /// retry distinction survives the TCP/Unix switch.
+    async fn send_and_extract(&self, path: &str, body: &serde_json::Value) -> Result<String> {
         let max_retries = max_retries();
         let mut last_err = String::new();
         for attempt in 0..=max_retries {
-            // Clone the request body for retry (RequestBuilder can't be
-            // reused after sending). We rebuild from the same JSON each time.
-            let req = match req.try_clone() {
-                Some(clone) => clone,
-                None => {
-                    return Err(MnemosError::Http(
-                        "request body not cloneable (streaming?)".to_string(),
-                    ));
-                }
-            };
-            match req.send().await {
-                Ok(resp) => {
-                    let status = resp.status();
-                    if status.is_success() {
-                        let json: serde_json::Value = resp
-                            .json()
-                            .await
-                            .map_err(|e| MnemosError::Http(e.to_string()))?;
-                        return extract_content(&json);
+            match self.transport.post_json(path, body).await {
+                Ok(json) => return extract_content(&json),
+                Err(TransportError::Http { status, body: response }) => {
+                    let err = TransportError::Http { status, body: response.clone() };
+                    if !err.is_retriable() {
+                        return Err(MnemosError::Llm(format!("HTTP {status}: {response}")));
                     }
-                    // Retry only on transient server errors / rate limits.
-                    if status.is_server_error()
-                        || status.as_u16() == 429
-                        || status.as_u16() == 408
-                    {
-                        last_err = format!("HTTP {status}");
-                        if attempt < max_retries {
-                            tokio::time::sleep(backoff(attempt)).await;
-                            continue;
-                        }
-                        return Err(MnemosError::Llm(format!(
-                            "HTTP {status} after {attempt} retries"
-                        )));
+                    last_err = format!("HTTP {status}");
+                    if attempt < max_retries {
+                        tokio::time::sleep(backoff(attempt)).await;
+                        continue;
                     }
-                    // Client error — don't retry.
-                    let json: serde_json::Value = resp
-                        .json()
-                        .await
-                        .map_err(|e| MnemosError::Http(e.to_string()))?;
-                    return Err(MnemosError::Llm(format!("HTTP {status}: {json}")));
+                    return Err(MnemosError::Llm(format!(
+                        "HTTP {status} after {attempt} retries"
+                    )));
                 }
-                Err(e) => {
-                    last_err = e.to_string();
-                    if attempt < max_retries && is_retriable_error(&e) {
+                Err(TransportError::Unreachable(message)) => {
+                    last_err = message;
+                    if attempt < max_retries {
                         tokio::time::sleep(backoff(attempt)).await;
                         continue;
                     }
@@ -162,11 +162,12 @@ impl OpenAiCompatibleProvider {
                         "transport error after {attempt} retries: {last_err}"
                     )));
                 }
+                Err(TransportError::Decode(message)) => {
+                    return Err(MnemosError::Http(format!("decode error: {message}")));
+                }
             }
         }
-        Err(MnemosError::Http(format!(
-            "exhausted retries: {last_err}"
-        )))
+        Err(MnemosError::Http(format!("exhausted retries: {last_err}")))
     }
 }
 
@@ -186,11 +187,6 @@ fn parse_max_retries(raw: Option<&str>) -> usize {
 fn backoff(attempt: usize) -> std::time::Duration {
     let ms = 100_u64.saturating_mul(2_u64.saturating_pow(attempt as u32));
     std::time::Duration::from_millis(ms.min(2000))
-}
-
-/// True for transport-level errors worth retrying (timeout, connect, etc.).
-fn is_retriable_error(error: &reqwest::Error) -> bool {
-    error.is_timeout() || error.is_connect() || error.is_request()
 }
 
 /// Strip reasoning/think tags that some providers (DeepSeek) may embed in content.
@@ -282,14 +278,54 @@ fn elapsed_ms(start: std::time::Instant) -> u64 {
 mod tests {
     use super::*;
     use mnemos_llm_trait::LlmProvider;
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone)]
+    struct ScriptedTransport {
+        outcomes: Arc<Mutex<VecDeque<std::result::Result<serde_json::Value, TransportError>>>>,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl ScriptedTransport {
+        fn new(outcomes: Vec<std::result::Result<serde_json::Value, TransportError>>) -> Self {
+            Self {
+                outcomes: Arc::new(Mutex::new(outcomes.into())),
+                calls: Arc::new(AtomicUsize::new(0)),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl ProviderTransport for ScriptedTransport {
+        async fn post_json(
+            &self,
+            _path: &str,
+            _body: &serde_json::Value,
+        ) -> std::result::Result<serde_json::Value, TransportError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let mut queue = self.outcomes.lock().expect("scripted queue");
+            queue.pop_front().unwrap_or_else(|| {
+                Err(TransportError::Unreachable("script exhausted".to_string()))
+            })
+        }
+
+        fn describe(&self) -> String {
+            "scripted".to_string()
+        }
+    }
+
+    fn ok_reply() -> serde_json::Value {
+        serde_json::json!({"choices": [{"message": {"content": "pong"}}]})
+    }
 
     #[test]
     fn url_join_has_no_trailing_slash_duplication() {
         for base in ["https://api.openai.com/v1", "https://api.openai.com/v1/", "http://x///"] {
             let p = OpenAiCompatibleProvider::new("m", base, "k");
             assert!(!p.base_url().ends_with('/'), "{base}");
-            assert!(p.chat_url().ends_with("/chat/completions"));
-            assert!(!p.chat_url().contains("//chat"));
+            assert!(OpenAiCompatibleProvider::chat_path().ends_with("/chat/completions"));
         }
     }
 
@@ -339,6 +375,33 @@ mod tests {
         assert_eq!(parse_max_retries(Some("5")), 5);
         assert_eq!(parse_max_retries(Some(" 2 ")), 2);
         assert_eq!(parse_max_retries(Some("0")), 0);
+    }
+
+    #[tokio::test]
+    async fn retry_429_but_not_403() {
+        let scripted = ScriptedTransport::new(vec![
+            Err(TransportError::Http { status: 429, body: "slow".into() }),
+            Ok(ok_reply()),
+        ]);
+        let provider = OpenAiCompatibleProvider::with_transport("m", Box::new(scripted.clone()));
+        assert_eq!(provider.chat("ping").await.expect("after retry"), "pong");
+        assert_eq!(scripted.calls.load(Ordering::SeqCst), 2);
+
+        let scripted = ScriptedTransport::new(vec![Err(TransportError::Http {
+            status: 403,
+            body: "denied".into(),
+        })]);
+        let provider = OpenAiCompatibleProvider::with_transport("m", Box::new(scripted.clone()));
+        let err = provider.chat("ping").await.expect_err("403 is not retried");
+        assert!(err.to_string().contains("403"), "{err}");
+        assert_eq!(scripted.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn ok_reply_is_not_retried() {
+        let scripted = ScriptedTransport::new(vec![Ok(ok_reply())]);
+        let provider = OpenAiCompatibleProvider::with_transport("m", Box::new(scripted));
+        assert_eq!(provider.chat("ping").await.expect("reply"), "pong");
     }
 
     #[tokio::test]

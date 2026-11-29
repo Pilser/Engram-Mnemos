@@ -3,11 +3,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use mnemos_core::DecisionsConfig;
+use mnemos_core::{DecisionsConfig, ProviderTransport, TransportConfig};
 use serde::Deserialize;
 use serde_json::Value;
 
 use crate::retry::CircuitState;
+use crate::transport::{
+    host_from_base, instance_headers, transport_from_base_with_timeout, ProviderHttpTransport,
+};
 use crate::{
     Answer, AnswerValue, DecisionProvider, DecisionRequest, GatewayError, Question, Result,
 };
@@ -29,43 +32,6 @@ pub trait HttpTransport: Send + Sync {
         bearer: Option<&str>,
         body: &Value,
     ) -> Result<HttpResponse>;
-}
-
-/// Real TCP transport. The timeout comes from config and lives on the client.
-pub struct ReqwestTransport {
-    client: reqwest::Client,
-}
-
-impl ReqwestTransport {
-    /// # Errors
-    ///
-    /// Returns [`GatewayError::Transport`] if the client cannot be built.
-    pub fn new(timeout: Duration) -> Result<Self> {
-        let client = reqwest::Client::builder()
-            .timeout(timeout)
-            .build()
-            .map_err(GatewayError::from)?;
-        Ok(Self { client })
-    }
-}
-
-#[async_trait]
-impl HttpTransport for ReqwestTransport {
-    async fn post_json(
-        &self,
-        url: &str,
-        bearer: Option<&str>,
-        body: &Value,
-    ) -> Result<HttpResponse> {
-        let mut request = self.client.post(url).json(body);
-        if let Some(token) = bearer.filter(|token| !token.is_empty()) {
-            request = request.bearer_auth(token);
-        }
-        let response = request.send().await.map_err(GatewayError::from)?;
-        let status = response.status().as_u16();
-        let text = response.text().await.map_err(GatewayError::from)?;
-        Ok(HttpResponse { status, text })
-    }
 }
 
 /// Provider settings, derived from [`DecisionsConfig`]. `backoff_base` is
@@ -124,20 +90,47 @@ pub struct SystemOneProvider {
 }
 
 impl SystemOneProvider {
-    /// Build against the real HTTP transport from decisions config.
+    /// Build against the shared provider transport from decisions config.
+    ///
+    /// For socket base URLs the routing host comes from
+    /// `MNEMOS_DECISION_HOST_HEADER` or a `?host=` query on the base URL; for
+    /// TCP it is derived from the URL authority.
     ///
     /// # Errors
     ///
-    /// Fails on a missing base URL/model or an invalid reqwest client config.
+    /// Fails on a missing base URL/model, a missing socket host, or an invalid
+    /// client config.
     pub fn from_config(config: &DecisionsConfig) -> Result<Self> {
         let options = ProviderOptions::from_config(config);
         options.validate()?;
-        let transport = ReqwestTransport::new(Duration::from_millis(options.timeout_ms))?;
-        Ok(Self::with_transport(
-            "systemone",
-            options,
-            Arc::new(transport),
-        )?)
+        let host_header = std::env::var("MNEMOS_DECISION_HOST_HEADER")
+            .ok()
+            .filter(|host| !host.trim().is_empty())
+            .unwrap_or_else(|| host_from_base(&options.base_url));
+        let instance_id = TransportConfig::default().instance_id;
+        let headers = instance_headers(&options.api_key, &host_header, &instance_id);
+        let transport = transport_from_base_with_timeout(
+            &options.base_url,
+            &host_header,
+            headers,
+            Some(Duration::from_millis(options.timeout_ms)),
+        )
+        .map_err(|err| GatewayError::Config(err.to_string()))?;
+        Self::with_provider_transport("systemone", options, transport)
+    }
+
+    /// Build against an injected shared transport (socket mode / tests).
+    ///
+    /// # Errors
+    ///
+    /// Fails if base URL or model is empty.
+    pub fn with_provider_transport(
+        id: impl Into<String>,
+        options: ProviderOptions,
+        transport: Box<dyn ProviderTransport>,
+    ) -> Result<Self> {
+        let adapter = ProviderHttpTransport::new(transport, options.base_url.clone());
+        Self::with_transport(id, options, Arc::new(adapter))
     }
 
     /// Build against an injected transport (offline tests).

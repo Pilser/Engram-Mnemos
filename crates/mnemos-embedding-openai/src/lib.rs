@@ -1,33 +1,45 @@
 //! OpenAI-compatible embeddings provider.
 //!
-//! POSTs to `{base_url}/embeddings` (Embeddings API) with `{ model, input }`.
-//! Works against `OpenAI` or any OpenAI-compatible endpoint (local servers,
-//! gateways) — bearer auth is attached only when the API key is non-empty.
+//! POSTs to `/embeddings` (Embeddings API) with `{ model, input }` through the
+//! shared [`ProviderTransport`]. Works against `OpenAI` or any OpenAI-compatible
+//! endpoint (local servers, gateways, a wrapper socket) — bearer auth is
+//! attached only when an API key is configured.
 
 use async_trait::async_trait;
-use mnemos_core::{LlmConfig, MnemosError, Result};
+use mnemos_core::{
+    ErrorTransport, LlmConfig, MnemosError, Result, TransportConfig, TransportError,
+};
+use mnemos_decision_gateway::{host_from_base, instance_headers, transport_from_base, ProviderTransport};
 
 /// Embedding client for any OpenAI-compatible `/embeddings` endpoint.
 pub struct OpenAiEmbeddingProvider {
-    client: reqwest::Client,
-    api_key: String,
+    transport: Box<dyn ProviderTransport>,
     base_url: String,
     model: String,
 }
 
 impl OpenAiEmbeddingProvider {
     /// Build from explicit parts; trailing `/`s are stripped from `base_url`.
+    ///
+    /// A socket base URL needs its routing host either in a `?host=` query on
+    /// `base_url` or in `MNEMOS_EMBEDDING_HOST_HEADER`. A malformed base URL is
+    /// kept as an [`ErrorTransport`] so construction stays infallible.
+    #[must_use]
     pub fn new(
         embedding_model: impl Into<String>,
         base_url: impl Into<String>,
         api_key: impl Into<String>,
     ) -> Self {
-        Self {
-            client: reqwest::Client::new(),
-            api_key: api_key.into(),
-            base_url: base_url.into().trim_end_matches('/').to_owned(),
-            model: embedding_model.into(),
-        }
+        let base = base_url.into().trim_end_matches('/').to_owned();
+        let host_header = std::env::var("MNEMOS_EMBEDDING_HOST_HEADER")
+            .ok()
+            .filter(|host| !host.trim().is_empty())
+            .unwrap_or_else(|| host_from_base(&base));
+        let instance_id = TransportConfig::default().instance_id;
+        let headers = instance_headers(&api_key, &host_header, &instance_id);
+        let transport = transport_from_base(&base, &host_header, headers)
+            .unwrap_or_else(|err| Box::new(ErrorTransport::new(err.to_string())) as Box<dyn ProviderTransport>);
+        Self { transport, base_url: base, model: embedding_model.into() }
     }
 
     /// Build from unified [`LlmConfig`].
@@ -48,21 +60,28 @@ impl OpenAiEmbeddingProvider {
         )
     }
 
+    /// Build with an injected transport (socket mode / tests).
+    #[must_use]
+    pub fn with_transport(model: impl Into<String>, transport: Box<dyn ProviderTransport>) -> Self {
+        Self { transport, base_url: String::new(), model: model.into() }
+    }
+
     /// Model sent in the `model` field.
     #[must_use]
     pub fn model(&self) -> &str {
         &self.model
     }
 
-    /// Normalized base URL (no trailing slash).
+    /// Configured base URL (no trailing slash). Not used to dial.
     #[must_use]
     pub fn base_url(&self) -> &str {
         &self.base_url
     }
 
-    /// Full embeddings endpoint URL.
-    fn embeddings_url(&self) -> String {
-        format!("{}/embeddings", self.base_url)
+    /// Embeddings path, relative to the transport's base.
+    #[must_use]
+    pub fn embeddings_path() -> &'static str {
+        "/embeddings"
     }
 
     /// POST an `input` payload and return the raw JSON body with its status.
@@ -71,18 +90,14 @@ impl OpenAiEmbeddingProvider {
             "model": self.model,
             "input": input,
         });
-        let mut req = self.client.post(self.embeddings_url()).json(&body);
-        if !self.api_key.is_empty() {
-            req = req.bearer_auth(&self.api_key);
+        match self.transport.post_json(Self::embeddings_path(), &body).await {
+            Ok(json) => Ok(json),
+            Err(TransportError::Http { status, body }) => {
+                Err(MnemosError::Embedding(format!("HTTP {status}: {body}")))
+            }
+            Err(TransportError::Unreachable(message)) => Err(MnemosError::Http(message)),
+            Err(TransportError::Decode(message)) => Err(MnemosError::Http(message)),
         }
-        let resp = req.send().await.map_err(|e| MnemosError::Http(e.to_string()))?;
-        let status = resp.status();
-        let json: serde_json::Value =
-            resp.json().await.map_err(|e| MnemosError::Http(e.to_string()))?;
-        if !status.is_success() {
-            return Err(MnemosError::Embedding(format!("HTTP {status}: {json}")));
-        }
-        Ok(json)
     }
 
     /// Native `OpenAI` batch: one POST with `input` as an array of texts.
@@ -198,6 +213,52 @@ impl mnemos_embedding_trait::EmbeddingProvider for OpenAiEmbeddingProvider {
 mod tests {
     use super::*;
     use mnemos_embedding_trait::EmbeddingProvider;
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone)]
+    struct ScriptedTransport {
+        outcomes: Arc<Mutex<VecDeque<std::result::Result<serde_json::Value, TransportError>>>>,
+        calls: Arc<AtomicUsize>,
+        paths: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl ScriptedTransport {
+        fn new(outcomes: Vec<std::result::Result<serde_json::Value, TransportError>>) -> Self {
+            Self {
+                outcomes: Arc::new(Mutex::new(outcomes.into())),
+                calls: Arc::new(AtomicUsize::new(0)),
+                paths: Arc::new(Mutex::new(Vec::new())),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl ProviderTransport for ScriptedTransport {
+        async fn post_json(
+            &self,
+            path: &str,
+            _body: &serde_json::Value,
+        ) -> std::result::Result<serde_json::Value, TransportError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.paths.lock().expect("paths").push(path.to_string());
+            let mut queue = self.outcomes.lock().expect("scripted queue");
+            queue.pop_front().unwrap_or_else(|| {
+                Err(TransportError::Unreachable("script exhausted".to_string()))
+            })
+        }
+
+        fn describe(&self) -> String {
+            "scripted".to_string()
+        }
+    }
+
+    fn embedding_body() -> serde_json::Value {
+        serde_json::json!({
+            "data": [{"embedding": [0.1, 0.2, 0.3]}],
+        })
+    }
 
     #[test]
     fn url_join_has_no_trailing_slash_duplication() {
@@ -208,8 +269,7 @@ mod tests {
         ] {
             let p = OpenAiEmbeddingProvider::new("emb", base, "k");
             assert!(!p.base_url().ends_with('/'), "{base}");
-            assert!(p.embeddings_url().ends_with("/embeddings"));
-            assert!(!p.embeddings_url().contains("//embeddings"));
+            assert!(OpenAiEmbeddingProvider::embeddings_path().ends_with("/embeddings"));
         }
     }
 
@@ -253,6 +313,27 @@ mod tests {
         let missing = serde_json::json!({ "id": "x" });
         assert!(extract_embedding(&missing).is_err());
         assert!(extract_embeddings(&missing).is_err());
+    }
+
+    #[tokio::test]
+    async fn transport_posts_to_embeddings_path_and_maps_status() {
+        let scripted = ScriptedTransport::new(vec![Ok(embedding_body())]);
+        let provider = OpenAiEmbeddingProvider::with_transport("emb", Box::new(scripted.clone()));
+        assert_eq!(provider.embed("ping").await.expect("vector"), vec![0.1, 0.2, 0.3]);
+        assert_eq!(scripted.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            scripted.paths.lock().expect("paths").first().map(String::as_str),
+            Some("/embeddings")
+        );
+
+        let scripted = ScriptedTransport::new(vec![Err(TransportError::Http {
+            status: 403,
+            body: "denied".into(),
+        })]);
+        let provider = OpenAiEmbeddingProvider::with_transport("emb", Box::new(scripted.clone()));
+        let err = provider.embed("ping").await.expect_err("403 is not retried");
+        assert!(err.to_string().contains("403"), "{err}");
+        assert_eq!(scripted.calls.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

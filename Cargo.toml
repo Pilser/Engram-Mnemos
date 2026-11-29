@@ -78,7 +78,7 @@ mnemos-app = { path = "crates/mnemos-app" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time", "io-util"] }
 async-trait = "0.1"
 thiserror = "2"
 chrono = { version = "0.4", features = ["serde"] }
@@ -86,7 +86,7 @@ helix-db = { git = "https://github.com/helixdb/helix-db", branch = "main", featu
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rmcp = { version = "3.2", features = ["transport-io", "transport-streamable-http-server"] }
 fastembed = { version = "6.0", default-features = false, features = ["ort-download-binaries-rustls-tls", "hf-hub-rustls-tls"] }
-hyper = { version = "1", default-features = false, features = ["server", "http1"] }
+hyper = { version = "1", default-features = false, features = ["server", "client", "http1"] }
 tower = { version = "0.5", features = ["util"] }
 hdbscan = "0.12"
 dotenvy = "0.15"
