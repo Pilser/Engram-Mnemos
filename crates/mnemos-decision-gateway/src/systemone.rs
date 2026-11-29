@@ -1,0 +1,382 @@
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use mnemos_core::DecisionsConfig;
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::retry::CircuitState;
+use crate::{
+    Answer, AnswerValue, DecisionProvider, DecisionRequest, GatewayError, Question, Result,
+};
+
+/// Minimal raw HTTP seam so retries can be tested without a server.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HttpResponse {
+    pub status: u16,
+    pub text: String,
+}
+
+/// Transport seam; `bearer` is `None` when no key is configured, so no header
+/// name appears in this crate.
+#[async_trait]
+pub trait HttpTransport: Send + Sync {
+    async fn post_json(
+        &self,
+        url: &str,
+        bearer: Option<&str>,
+        body: &Value,
+    ) -> Result<HttpResponse>;
+}
+
+/// Real TCP transport. The timeout comes from config and lives on the client.
+pub struct ReqwestTransport {
+    client: reqwest::Client,
+}
+
+impl ReqwestTransport {
+    /// # Errors
+    ///
+    /// Returns [`GatewayError::Transport`] if the client cannot be built.
+    pub fn new(timeout: Duration) -> Result<Self> {
+        let client = reqwest::Client::builder()
+            .timeout(timeout)
+            .build()
+            .map_err(GatewayError::from)?;
+        Ok(Self { client })
+    }
+}
+
+#[async_trait]
+impl HttpTransport for ReqwestTransport {
+    async fn post_json(
+        &self,
+        url: &str,
+        bearer: Option<&str>,
+        body: &Value,
+    ) -> Result<HttpResponse> {
+        let mut request = self.client.post(url).json(body);
+        if let Some(token) = bearer.filter(|token| !token.is_empty()) {
+            request = request.bearer_auth(token);
+        }
+        let response = request.send().await.map_err(GatewayError::from)?;
+        let status = response.status().as_u16();
+        let text = response.text().await.map_err(GatewayError::from)?;
+        Ok(HttpResponse { status, text })
+    }
+}
+
+/// Provider settings, derived from [`DecisionsConfig`]. `backoff_base` is
+/// injectable so tests can use `Duration::ZERO` and never sleep.
+#[derive(Debug, Clone)]
+pub struct ProviderOptions {
+    pub base_url: String,
+    pub model: String,
+    pub api_key: String,
+    pub timeout_ms: u64,
+    pub max_retries: u32,
+    pub circuit_failures: u32,
+    pub circuit_reset_ms: u64,
+    pub backoff_base: Duration,
+}
+
+impl ProviderOptions {
+    #[must_use]
+    pub fn from_config(config: &DecisionsConfig) -> Self {
+        Self {
+            base_url: config.base_url.clone(),
+            model: config.model.clone(),
+            api_key: config.api_key.clone(),
+            timeout_ms: config.timeout_ms,
+            max_retries: config.max_retries,
+            circuit_failures: config.circuit_failures,
+            circuit_reset_ms: config.circuit_reset_ms,
+            backoff_base: Duration::from_millis(100),
+        }
+    }
+
+    /// Reject a provider that has no origin or model in config: there is no
+    /// built-in default URL or model id.
+    fn validate(&self) -> Result<()> {
+        if self.base_url.trim().is_empty() {
+            return Err(GatewayError::Config(
+                "provider base_url is required (no built-in default)".to_string(),
+            ));
+        }
+        if self.model.trim().is_empty() {
+            return Err(GatewayError::Config(
+                "provider model is required (no built-in default)".to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// System One adapter. Owns retry and circuit state because it owns the
+/// transport; translation and resilience stay together, the gateway orchestrates.
+pub struct SystemOneProvider {
+    pub(crate) id: String,
+    pub(crate) options: ProviderOptions,
+    pub(crate) transport: Arc<dyn HttpTransport>,
+    pub(crate) circuit: Arc<Mutex<CircuitState>>,
+}
+
+impl SystemOneProvider {
+    /// Build against the real HTTP transport from decisions config.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a missing base URL/model or an invalid reqwest client config.
+    pub fn from_config(config: &DecisionsConfig) -> Result<Self> {
+        let options = ProviderOptions::from_config(config);
+        options.validate()?;
+        let transport = ReqwestTransport::new(Duration::from_millis(options.timeout_ms))?;
+        Ok(Self::with_transport(
+            "systemone",
+            options,
+            Arc::new(transport),
+        )?)
+    }
+
+    /// Build against an injected transport (offline tests).
+    ///
+    /// # Errors
+    ///
+    /// Fails if base URL or model is empty.
+    pub fn with_transport(
+        id: impl Into<String>,
+        options: ProviderOptions,
+        transport: Arc<dyn HttpTransport>,
+    ) -> Result<Self> {
+        options.validate()?;
+        Ok(Self {
+            id: id.into(),
+            options,
+            transport,
+            circuit: Arc::new(Mutex::new(CircuitState::default())),
+        })
+    }
+}
+
+#[async_trait]
+impl DecisionProvider for SystemOneProvider {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    async fn decide(&self, req: &DecisionRequest) -> Result<Vec<Answer>> {
+        req.validate()?;
+        self.check_circuit()?;
+        let started = Instant::now();
+        let body = build_request_body(&self.options.model, req)?;
+        let url = format!(
+            "{}/v1/systemone",
+            self.options.base_url.trim_end_matches('/')
+        );
+        let bearer = if self.options.api_key.is_empty() {
+            None
+        } else {
+            Some(self.options.api_key.as_str())
+        };
+        let outcome = self.send_with_retries(&url, bearer, &body, req).await;
+        let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        match &outcome {
+            Ok((answers, usage)) => {
+                self.record_success();
+                mnemos_telemetry::global().record_with_latency(
+                    "mnemos-decision-gateway",
+                    "decide",
+                    true,
+                    &format!(
+                        "kind={} provider={} model={} n={} input_tokens={} output_tokens={}",
+                        req.kind,
+                        self.id,
+                        answers.first().map_or("", |a| a.model_version.as_str()),
+                        answers.len(),
+                        usage.input_tokens,
+                        usage.output_tokens
+                    ),
+                    elapsed_ms,
+                );
+            }
+            Err(err) => {
+                self.record_failure();
+                mnemos_telemetry::global().record_with_latency(
+                    "mnemos-decision-gateway",
+                    "decide",
+                    false,
+                    &format!("kind={} provider={} failure={}", req.kind, self.id, err),
+                    elapsed_ms,
+                );
+            }
+        }
+        outcome.map(|(answers, _)| answers)
+    }
+}
+
+/// Build the System One request body. `criteria` is absent entirely for a
+/// predicate with no criteria; choice criteria is an object; score criteria is
+/// an ordered array.
+fn build_request_body(model: &str, req: &DecisionRequest) -> Result<Value> {
+    let mut questions = serde_json::Map::new();
+    for question in &req.questions {
+        let mut wire = serde_json::Map::new();
+        match question {
+            Question::Predicate {
+                instructions,
+                criteria,
+                ..
+            } => {
+                wire.insert("type".to_string(), Value::String("noul".to_string()));
+                wire.insert(
+                    "instructions".to_string(),
+                    Value::String(instructions.clone()),
+                );
+                if let Some(criteria) = criteria {
+                    let mut text = serde_json::Map::new();
+                    if let Some(value) = &criteria.r#true {
+                        text.insert("true".to_string(), Value::String(value.clone()));
+                    }
+                    if let Some(value) = &criteria.r#false {
+                        text.insert("false".to_string(), Value::String(value.clone()));
+                    }
+                    wire.insert("criteria".to_string(), Value::Object(text));
+                }
+            }
+            Question::Choice {
+                instructions,
+                options,
+                ..
+            } => {
+                wire.insert("type".to_string(), Value::String("choice".to_string()));
+                wire.insert(
+                    "instructions".to_string(),
+                    Value::String(instructions.clone()),
+                );
+                wire.insert(
+                    "criteria".to_string(),
+                    serde_json::to_value(options).map_err(GatewayError::from)?,
+                );
+            }
+            Question::Score {
+                instructions, levels, ..
+            } => {
+                wire.insert("type".to_string(), Value::String("score".to_string()));
+                wire.insert(
+                    "instructions".to_string(),
+                    Value::String(instructions.clone()),
+                );
+                wire.insert(
+                    "criteria".to_string(),
+                    serde_json::to_value(levels).map_err(GatewayError::from)?,
+                );
+            }
+        }
+        if questions
+            .insert(question.name().to_string(), Value::Object(wire))
+            .is_some()
+        {
+            return Err(GatewayError::Invalid(format!(
+                "duplicate question name '{}'",
+                question.name()
+            )));
+        }
+    }
+    let mut body = serde_json::Map::new();
+    body.insert("model".to_string(), Value::String(model.to_string()));
+    body.insert("state".to_string(), req.state.clone());
+    body.insert("questions".to_string(), Value::Object(questions));
+    Ok(Value::Object(body))
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+pub(crate) struct WireUsage {
+    #[serde(default)]
+    input_tokens: u64,
+    #[serde(default)]
+    output_tokens: u64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum WireAnswer {
+    Noul {
+        noul: f64,
+    },
+    Choice {
+        choice: String,
+        confidence: f64,
+        probabilities: BTreeMap<String, f64>,
+    },
+    Score {
+        score: f64,
+        confidence: f64,
+        probabilities: BTreeMap<String, f64>,
+    },
+}
+
+#[derive(Debug, Deserialize)]
+struct WireResponse {
+    #[serde(default)]
+    model: String,
+    answers: BTreeMap<String, WireAnswer>,
+    #[serde(default)]
+    usage: WireUsage,
+}
+
+/// Translate a System One response into canonical answers, in **request**
+/// order (the response is a map and must not dictate the sequence).
+pub(crate) fn parse_response(value: &Value, req: &DecisionRequest) -> Result<(Vec<Answer>, WireUsage)> {
+    let response: WireResponse = serde_json::from_value(value.clone()).map_err(GatewayError::from)?;
+    let mut answers = Vec::with_capacity(req.questions.len());
+    for question in &req.questions {
+        let name = question.name();
+        let wire = response.answers.get(name).ok_or_else(|| GatewayError::Wire {
+            provider: String::new(),
+            message: format!("response has no answer for question '{name}'"),
+        })?;
+        let answer_value = match wire {
+            WireAnswer::Noul { noul } => AnswerValue::Predicate {
+                probability: *noul,
+            },
+            WireAnswer::Choice {
+                choice,
+                confidence,
+                probabilities,
+            } => AnswerValue::Choice {
+                choice: choice.clone(),
+                confidence: *confidence,
+                probabilities: probabilities.clone(),
+            },
+            WireAnswer::Score {
+                score,
+                confidence,
+                probabilities,
+            } => AnswerValue::Score {
+                score: *score,
+                confidence: *confidence,
+                probabilities: probabilities.clone(),
+            },
+        };
+        answers.push(Answer {
+            name: name.to_string(),
+            value: answer_value,
+            model_version: response.model.clone(),
+        });
+    }
+    Ok((answers, response.usage))
+}
+
+pub(crate) fn truncate(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        text.to_string()
+    } else {
+        let mut out: String = text.chars().take(limit).collect();
+        out.push('…');
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests;

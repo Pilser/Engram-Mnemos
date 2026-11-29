@@ -218,3 +218,6 @@ pub struct ConsolidationReport {
     pub promoted: u64,
     pub contradictions_linked: u64,
 }
+
+/// Embedding dimension used everywhere (`OpenAI` text-embedding-3-small).
+pub const EMBEDDING_DIM: usize = 1536;
