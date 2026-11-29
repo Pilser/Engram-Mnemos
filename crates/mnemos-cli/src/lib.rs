@@ -1259,7 +1259,7 @@ impl Cli {
                             Ok(false) => {
                                 outcome.refused = Some(format!("CAS file for {sha} not found"));
                             }
-                            Err(reason) => outcome.refused = Some(reason),
+                            Err(reason) => outcome.refused = Some(reason.to_string()),
                         }
                     }
                 }

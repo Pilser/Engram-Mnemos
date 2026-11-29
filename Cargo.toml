@@ -28,6 +28,8 @@ members = [
     "crates/mnemos-mcp-http",
     "crates/mnemos-mitosis",
     "crates/mnemos-reranker",
+    "crates/mnemos-artifacts",
+    "crates/mnemos-decision-gateway",
 ]
 # Phase-gated expansion (append per phase as crates land):
 # Phase 1b: mnemos-storage, mnemos-llm-trait, mnemos-llm-openai
@@ -70,6 +72,8 @@ mnemos-mcp-protocol = { path = "crates/mnemos-mcp-protocol" }
 mnemos-mcp-http = { path = "crates/mnemos-mcp-http" }
 mnemos-mitosis = { path = "crates/mnemos-mitosis" }
 mnemos-reranker = { path = "crates/mnemos-reranker" }
+mnemos-artifacts = { path = "crates/mnemos-artifacts" }
+mnemos-decision-gateway = { path = "crates/mnemos-decision-gateway" }
 mnemos-app = { path = "crates/mnemos-app" }
 
 serde = { version = "1", features = ["derive"] }

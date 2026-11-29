@@ -1,0 +1,20 @@
+[package]
+name = "mnemos-artifacts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mnemos-core = { workspace = true }
+mnemos-storage = { workspace = true }
+mnemos-telemetry = { workspace = true }
+mnemos-embedding-trait = { workspace = true }
+helix-db = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+chrono = { workspace = true }
+sha2 = "0.11"
+
+[lints]
+workspace = true
