@@ -26,9 +26,10 @@ unchanged, `ensure_indexes` creates all nine.
 | WP | Slices | Status | Owner | Notes |
 |---|---|---|---|---|
 | WP-04 Order & feed | O-1, O-2 | **done** | worker / hy4-flash-free | CI `46320170459` green. Order on node; fan-out preserved; `feed`; annotation read-free. 2 rounds (hit 40-step cap). |
-| WP-05 Graph mutation | G-1, G-2 | todo | — | needs WP-01 only; can start early |
-| WP-06 Artifacts | A-1..A-3 | todo | — | needs WP-03 (indexes) before `find` |
-| WP-07 Decision gateway | D-1, D-2 | todo | — | needs WP-02 only; unblocks WP-10/11 |
+| WP-05 Graph mutation | G-1, G-2 | **done** | worker / hy4 | CI `46322742364` green. `/cli` handlers for the new commands are WP-12. |
+| WP-06a Artifacts store | A-1, A-2 | **done** | worker / hy4 | CI green. 3 compile fixes by main. Not wired into `build_cli` yet. |
+| WP-06b Artifacts find | A-3 | todo | — | needs WP-06a (done) |
+| WP-07 Decision gateway | D-1, D-2 | **done** | worker / hy4 | CI green. Gaps: no TOML registry, no `[route]` chain, single provider. |
 
 ---
 
@@ -36,8 +37,8 @@ unchanged, `ensure_indexes` creates all nine.
 
 | WP | Slices | Status | Owner | Notes |
 |---|---|---|---|---|
-| WP-09 Documents | O-3 | todo | — | needs WP-04; shares `mnemos-cli` |
-| WP-10 Domains | D-4, D-5 | todo | — | needs WP-07; shares `mnemos-cli` |
+| WP-09 Documents | O-3 | **done** | worker / hy4 (2 rounds) | CI `46324459647` green. Agent chunks; Engram stores. Daemon `/cli` handlers are WP-12. |
+| WP-10 Domains | D-4, D-5 | **done** | worker / hy4 (2 rounds) | CI green. Pre-score filtering. **Consolidation sweep NOT done.** Routing is local banding, not gateway-backed. |
 | WP-11 Decision coverage | D-6..D-8 | todo | — | needs WP-10 + WP-07 |
 
 ---
@@ -60,6 +61,23 @@ unchanged, `ensure_indexes` creates all nine.
 | WP-15 Testing & gates | S-5 | todo | — | last; turns invariants into CI |
 
 ---
+
+## Refactors (not WPs, but they gate later work)
+
+| Item | State |
+|---|---|
+| `mnemos-core` split | done — 223/156/57/28/18, all re-exported |
+| `mnemos-artifacts` split | done — 6 files, max 444 |
+| `mnemos-decision-gateway` split | done — 8 files, max 382 |
+| `mnemos-cli` split | done — 18 files, max 414 |
+| `mnemos-app` split | done — 16 files, max 476 |
+| `mnemos-ingestion` split | done — 18 files, max 351 |
+| `mnemos-retrieval` split | done — 17 files, max 489 |
+| `mnemos-mcp-http` split | **pending** — WP-12/13 territory, 1138 lines |
+| other >500 crates | **pending** — mitosis 822, telemetry 773, core/config 727, mcp-server 636, mcp-protocol 586, mcp-tools 542, contradiction 538 |
+
+Rule: no file over 500 lines (`AGENTS.md`). `mnemos-retrieval/src/recall.rs` at 489 has no
+headroom — WP-11b will need to split it into a fast path and a decision path.
 
 ## Known defects to fix (found while writing the plan)
 
