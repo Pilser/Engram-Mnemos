@@ -66,7 +66,7 @@ use mnemos_edge_weights::{
 use mnemos_embedding_trait::EmbeddingProvider;
 use mnemos_stimulation::StimulationEngine;
 use mnemos_storage::Storage;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Vector search over `Engram.embedding`, projecting every field
 /// [`compute_resonance`] needs plus `$id` / `$distance`.
@@ -95,6 +95,12 @@ fn search_engrams_full(query_embedding: Vec<f32>, limit: i64) {
                     "reward_score",
                     "reward_context",
                     "reward_updated_at",
+                    "seq_head",
+                    "seq_pos",
+                    "seq_ord",
+                    "document_id",
+                    "chunk_ord",
+                    "domain",
                 ])),
         )
         .returning(["candidates"])
@@ -140,6 +146,12 @@ fn get_engram_full(engram_id: i64) {
                 "reward_score",
                 "reward_context",
                 "reward_updated_at",
+                "seq_head",
+                "seq_pos",
+                "seq_ord",
+                "document_id",
+                "chunk_ord",
+                "domain",
             ])),
         )
         .returning(["engram"])
@@ -248,6 +260,67 @@ fn get_temporal_prev(engram_id: i64) {
                 .id(),
         )
         .returning(["prev"])
+}
+
+/// Successors with their on-node order fields.
+///
+/// `out_e(...).out_n()` lands back on nodes, so the projection reads the
+/// node's own `seq_pos` / `seq_ord` (the authority for readers) while the wave
+/// keeps using the edge property. `out_e` yields `OnEdges`, `out_n` returns
+/// `OnNodes` (helix-ast `traversal.rs`:1942/2362).
+#[query]
+fn get_temporal_next_pos(engram_id: i64) {
+    let _ = &engram_id;
+    read_batch()
+        .var_as(
+            "next",
+            g().n(NodeRef::param("engram_id"))
+                .out_e(Some("TemporalSequence"))
+                .out_n()
+                .value_map(Some(vec!["$id", "seq_pos", "seq_ord"])),
+        )
+        .returning(["next"])
+}
+
+/// Predecessors with their on-node order fields (see `get_temporal_next_pos`).
+///
+/// `in_e` yields the incoming edges; `in_n` resolves each edge to its SOURCE
+/// node (the predecessor). `out_n` would resolve to the target — this node
+/// itself — so it is deliberately not used here (helix-ast `traversal.rs`:2362
+/// `out_n` = target, `:2367` `in_n` = source; the vendor's own
+/// "incoming_source" fixture uses `in_e(...).in_n()`).
+#[query]
+fn get_temporal_prev_pos(engram_id: i64) {
+    let _ = &engram_id;
+    read_batch()
+        .var_as(
+            "prev",
+            g().n(NodeRef::param("engram_id"))
+                .in_e(Some("TemporalSequence"))
+                .in_n()
+                .value_map(Some(vec!["$id", "seq_pos", "seq_ord"])),
+        )
+        .returning(["prev"])
+}
+
+/// One engram's stored order/membership fields (absent on legacy rows).
+#[query]
+fn get_order_state(engram_id: i64) {
+    let _ = &engram_id;
+    read_batch()
+        .var_as(
+            "engram",
+            g().n(NodeRef::param("engram_id")).value_map(Some(vec![
+                "$id",
+                "seq_head",
+                "seq_pos",
+                "seq_ord",
+                "document_id",
+                "chunk_ord",
+                "domain",
+            ])),
+        )
+        .returning(["engram"])
 }
 
 /// Context gate in `[0, 1]` for a learned reward: cosine between the current
@@ -521,6 +594,154 @@ fn parse_temporal_ids(response: &serde_json::Value, key: &str) -> Vec<EngramId> 
             .unwrap_or_default(),
         _ => Vec::new(),
     }
+}
+
+/// One position level of a sequence walk. Fan-out siblings share a level.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct SequenceLevel {
+    pub pos: i64,
+    pub ids: Vec<EngramId>,
+}
+
+/// Leveled view of a sequential walk, preserving fan-out siblings.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct SequenceWalk {
+    pub start_id: EngramId,
+    pub direction: String,
+    /// `None` for legacy rows with no stored document membership.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_id: Option<u64>,
+    pub levels: Vec<SequenceLevel>,
+}
+
+/// Stored order fields of one engram. Every field is absent on legacy rows
+/// written before order was kept on the node.
+#[derive(Debug, Clone, Default)]
+struct OrderState {
+    head: Option<EngramId>,
+    pos: Option<i64>,
+    ord: Option<i64>,
+    document_id: Option<u64>,
+    chunk_ord: Option<i64>,
+    domain: Option<String>,
+}
+
+/// Ingestion uses `-1` (never `0`) for absent order/membership integers.
+const ORDER_ABSENT: i64 = -1;
+
+/// Optional JSON id, mapping the -1 sentinel to `None`. Real id `0` is kept.
+fn json_optional_id(value: Option<&serde_json::Value>) -> Option<EngramId> {
+    let value = value?;
+    if value.as_i64() == Some(ORDER_ABSENT) {
+        return None;
+    }
+    if let Some(n) = value.as_u64() {
+        return Some(n);
+    }
+    if let Some(n) = value.as_i64().and_then(|i| u64::try_from(i).ok()) {
+        return Some(n);
+    }
+    value.as_str().and_then(|s| s.parse::<u64>().ok())
+}
+
+/// Optional JSON integer property, mapping the -1 sentinel to `None`.
+/// Real zeroes (`seq_pos = 0`, `chunk_ord = 0`) are preserved.
+fn json_optional_i64(value: Option<&serde_json::Value>) -> Option<i64> {
+    let value = value?;
+    if value.as_i64() == Some(ORDER_ABSENT) {
+        return None;
+    }
+    value
+        .as_i64()
+        .or_else(|| value.as_u64().and_then(|n| i64::try_from(n).ok()))
+        .or_else(|| value.as_str().and_then(|s| s.parse::<i64>().ok()))
+}
+
+/// Optional string property; ingestion's empty-string domain sentinel means
+/// "absent".
+fn json_optional_string(value: Option<&serde_json::Value>) -> Option<String> {
+    value
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// Replace the on-write sentinels with JSON `null` before deserializing an
+/// `EngramCandidate`: serde cannot coerce `-1` into `Option<u64>`, and leaving
+/// an empty domain in place would surface `Some("")` to callers.
+fn normalize_order_row(row: &mut serde_json::Value) {
+    let Some(map) = row.as_object_mut() else {
+        return;
+    };
+    for key in [
+        "seq_head",
+        "seq_pos",
+        "seq_ord",
+        "document_id",
+        "chunk_ord",
+    ] {
+        if let Some(value) = map.get_mut(key) {
+            if value.as_i64() == Some(ORDER_ABSENT) {
+                *value = serde_json::Value::Null;
+            }
+        }
+    }
+    if let Some(value) = map.get_mut("domain") {
+        if value.as_str() == Some("") {
+            *value = serde_json::Value::Null;
+        }
+    }
+}
+
+/// Parse one `get_order_state` row into stored order fields.
+fn parse_order_state(row: &serde_json::Value) -> Option<OrderState> {
+    json_optional_id(row.get("$id").or_else(|| row.get("id")))?;
+    Some(OrderState {
+        head: json_optional_id(row.get("seq_head")),
+        pos: json_optional_i64(row.get("seq_pos")),
+        ord: json_optional_i64(row.get("seq_ord")),
+        document_id: json_optional_id(row.get("document_id")),
+        chunk_ord: json_optional_i64(row.get("chunk_ord")),
+        domain: json_optional_string(row.get("domain")),
+    })
+}
+
+/// Parse a `get_temporal_{next,prev}_pos` binding into `(id, pos)` pairs
+/// sorted by `(pos, seq_ord)` so sibling order is stable.
+fn parse_temporal_neighbors(response: &serde_json::Value, key: &str) -> Vec<(EngramId, i64)> {
+    let Some(val) = response.get(key) else {
+        return Vec::new();
+    };
+    let rows: Vec<&serde_json::Value> = match val {
+        serde_json::Value::Array(items) => items.iter().collect(),
+        object if object.is_object() => vec![object],
+        scalar if scalar.is_u64() || scalar.is_i64() || scalar.is_string() => vec![scalar],
+        _ => Vec::new(),
+    };
+    let mut triples: Vec<(EngramId, i64, i64)> = Vec::new();
+    for row in rows {
+        let (id, pos, ord) = if let Some(object) = row.as_object() {
+            (
+                json_optional_id(object.get("$id").or_else(|| object.get("id"))),
+                json_optional_i64(object.get("seq_pos")).unwrap_or(0),
+                json_optional_i64(object.get("seq_ord")).unwrap_or(0),
+            )
+        } else {
+            (json_optional_id(Some(row)), 0, 0)
+        };
+        let Some(id) = id else {
+            continue;
+        };
+        if triples.iter().any(|(existing, _, _)| *existing == id) {
+            continue;
+        }
+        triples.push((id, pos, ord));
+    }
+    triples.sort_by_key(|(id, pos, ord)| (*pos, *ord, *id));
+    triples
+        .into_iter()
+        .map(|(id, pos, _)| (id, pos))
+        .collect()
 }
 
 /// Minimum semantic similarity for a recall hit to count as relevant.
@@ -966,13 +1187,18 @@ impl RetrievalPipeline {
             }
         };
 
-        // Step 3: deserialize candidates.
-        let candidates: Vec<EngramCandidate> = match serde_json::from_value(
-            response
-                .get("candidates")
-                .cloned()
-                .unwrap_or(serde_json::Value::Null),
-        ) {
+        // Step 3: deserialize candidates. Sentinels become `None` before
+        // serde sees them (-1 cannot be coerced into `Option<u64>`).
+        let mut candidate_rows = response
+            .get("candidates")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
+        if let Some(rows) = candidate_rows.as_array_mut() {
+            for row in rows {
+                normalize_order_row(row);
+            }
+        }
+        let candidates: Vec<EngramCandidate> = match serde_json::from_value(candidate_rows) {
             Ok(c) => c,
             Err(e) => {
                 let msg = format!("decode candidates: {e}");
@@ -1210,7 +1436,9 @@ impl RetrievalPipeline {
                 wave_skipped += 1;
                 continue;
             };
-            let Ok(candidate) = serde_json::from_value::<EngramCandidate>(row.clone()) else {
+            let mut wave_row = row.clone();
+            normalize_order_row(&mut wave_row);
+            let Ok(candidate) = serde_json::from_value::<EngramCandidate>(wave_row) else {
                 wave_skipped += 1;
                 continue;
             };
@@ -1457,34 +1685,62 @@ impl RetrievalPipeline {
         }
     }
 
-    /// Sequential info for one engram (best-effort). Walks `TemporalSequence`
-    /// backwards to head to compute `position`. No error — returns `None` if
-    /// the engram is not sequential.
+    /// Sequential info for one engram (best-effort).
+    ///
+    /// New rows carry `seq_head` / `seq_pos` on the node, so this is one point
+    /// read plus one neighbour read. Legacy rows fall back to the old head
+    /// walk, capped at 256 hops (with telemetry when the cap is hit).
     pub async fn sequence_info(&self, engram_id: EngramId) -> Option<SequenceInfo> {
-        let prev_ids = self.temporal_ids(engram_id, true).await;
-        let next_ids = self.temporal_ids(engram_id, false).await;
-        let prev = prev_ids.first().copied();
-        let sequential = prev.is_some() || !next_ids.is_empty();
+        let node_param = i64::try_from(engram_id).unwrap_or(i64::MAX);
+        let state = self.order_state(node_param).await;
+        let prev_neighbors = self.temporal_neighbors(engram_id, true).await;
+        let next_neighbors = self.temporal_neighbors(engram_id, false).await;
+        let prev = prev_neighbors.first().map(|(id, _)| *id);
+        let next_ids: Vec<EngramId> = next_neighbors.iter().map(|(id, _)| *id).collect();
+        let stored = state
+            .as_ref()
+            .filter(|s| s.head.is_some() || s.pos.is_some());
+        let sequential = prev.is_some() || !next_ids.is_empty() || stored.is_some();
         if !sequential {
             return None;
         }
-        // Walk to head to compute position (hops from head)
-        let mut head = engram_id;
-        let mut pos = 0u64;
-        let mut cur = engram_id;
-        for _ in 0..1024 {
-            let p = self.temporal_ids(cur, true).await;
-            if let Some(pid) = p.first().copied() {
-                head = pid;
-                pos += 1;
-                cur = pid;
-            } else {
-                break;
+        let (head, position) = match stored {
+            Some(s) => {
+                let head = s.head.unwrap_or(engram_id);
+                let pos = s.pos.unwrap_or(0);
+                (head, u64::try_from(pos).unwrap_or(0))
             }
-        }
+            None => {
+                let mut head = engram_id;
+                let mut hops = 0_u64;
+                let mut cur = engram_id;
+                let mut capped = false;
+                for _ in 0..256 {
+                    let p = self.temporal_neighbors(cur, true).await;
+                    if let Some((pid, _)) = p.first() {
+                        head = *pid;
+                        hops += 1;
+                        cur = *pid;
+                        capped = true;
+                    } else {
+                        capped = false;
+                        break;
+                    }
+                }
+                if capped {
+                    mnemos_telemetry::global().record(
+                        "mnemos-retrieval",
+                        "sequence_info.legacy_cap",
+                        false,
+                        &format!("engram_id={engram_id} hops=256"),
+                    );
+                }
+                (head, hops)
+            }
+        };
         Some(SequenceInfo {
             sequential: true,
-            position: pos,
+            position,
             head_id: Some(head),
             prev_id: prev,
             next_ids,
@@ -1492,48 +1748,139 @@ impl RetrievalPipeline {
     }
 
     /// Follow a sequential chain from `start_id` for `depth` steps in `dir`
-    /// (`"up"`/`"down"`/`"both"`). Returns ordered ids.
+    /// (`"up"`/`"down"`/`"both"`). Flat id contract is preserved for existing
+    /// callers; fan-out siblings are no longer dropped. For the leveled shape
+    /// use [`Self::follow_sequence_leveled`].
     pub async fn follow_sequence(
         &self,
         start_id: EngramId,
         depth: usize,
         dir: &str,
     ) -> Result<Vec<EngramId>> {
-        let mut out = Vec::new();
-        if dir == "up" || dir == "both" {
-            let mut cur = start_id;
-            for _ in 0..depth {
-                let p = self.temporal_ids(cur, true).await;
-                if let Some(pid) = p.first().copied() {
-                    out.push(pid);
-                    cur = pid;
-                } else {
-                    break;
-                }
-            }
-            out.reverse();
-        }
-        if dir == "down" || dir == "both" {
-            if dir == "both" {
-                out.push(start_id);
-            }
-            let mut cur = start_id;
-            for _ in 0..depth {
-                let next = self.temporal_ids(cur, false).await;
-                if let Some(nid) = next.first().copied() {
-                    out.push(nid);
-                    cur = nid;
-                } else {
-                    break;
-                }
-            }
-        }
-        Ok(out)
+        let walk = self.follow_sequence_leveled(start_id, depth, dir).await?;
+        Ok(walk.levels.into_iter().flat_map(|level| level.ids).collect())
     }
 
-    async fn temporal_ids(&self, engram_id: EngramId, prev: bool) -> Vec<EngramId> {
+    /// Leveled walk: each `SequenceLevel` holds every sibling at one `pos`.
+    pub async fn follow_sequence_leveled(
+        &self,
+        start_id: EngramId,
+        depth: usize,
+        dir: &str,
+    ) -> Result<SequenceWalk> {
+        let node_param = i64::try_from(start_id).unwrap_or(i64::MAX);
+        let state = self.order_state(node_param).await;
+        let own_pos = state.as_ref().and_then(|s| s.pos).unwrap_or(0);
+        let mut levels = Vec::new();
+        if dir == "up" || dir == "both" {
+            let mut up = self.sequence_levels(start_id, true, depth).await;
+            up.reverse();
+            levels.extend(up);
+        }
+        if dir == "both" {
+            levels.push(SequenceLevel {
+                pos: own_pos,
+                ids: vec![start_id],
+            });
+        }
+        if dir == "down" || dir == "both" {
+            levels.extend(self.sequence_levels(start_id, false, depth).await);
+        }
+        Ok(SequenceWalk {
+            start_id,
+            direction: dir.to_string(),
+            document_id: state.and_then(|s| s.document_id),
+            levels,
+        })
+    }
+
+    /// Gather fan-out levels in one direction, following all siblings at each
+    /// hop rather than taking `.first()`.
+    async fn sequence_levels(
+        &self,
+        start_id: EngramId,
+        prev: bool,
+        depth: usize,
+    ) -> Vec<SequenceLevel> {
+        let mut current = vec![start_id];
+        let mut seen: std::collections::HashSet<EngramId> =
+            std::collections::HashSet::from([start_id]);
+        let mut levels = Vec::new();
+        for _ in 0..depth {
+            let mut by_pos: BTreeMap<i64, Vec<EngramId>> = BTreeMap::new();
+            let mut next = Vec::new();
+            for &id in &current {
+                for (neighbor, pos) in self.temporal_neighbors(id, prev).await {
+                    if !seen.insert(neighbor) {
+                        continue;
+                    }
+                    by_pos.entry(pos).or_default().push(neighbor);
+                    next.push(neighbor);
+                }
+            }
+            if by_pos.is_empty() {
+                break;
+            }
+            levels.extend(
+                by_pos
+                    .into_iter()
+                    .map(|(pos, ids)| SequenceLevel { pos, ids }),
+            );
+            current = next;
+        }
+        levels
+    }
+
+    /// Point-read one engram's stored order fields.
+    async fn order_state(&self, engram_id: i64) -> Option<OrderState> {
+        let request = get_order_state(engram_id).ok()?;
+        let response: serde_json::Value = self
+            .storage
+            .client()
+            .query(request)
+            .send()
+            .await
+            .ok()?;
+        let row = response.get("engram").and_then(|v| match v {
+            serde_json::Value::Array(items) => items.first(),
+            other => Some(other),
+        })?;
+        parse_order_state(row)
+    }
+
+    /// Temporal neighbours with their on-node `seq_pos`, sorted by
+    /// `(pos, seq_ord)` so fan-out siblings appear in write order.
+    async fn temporal_neighbors(&self, engram_id: EngramId, prev: bool) -> Vec<(EngramId, i64)> {
         let node_param = i64::try_from(engram_id).unwrap_or(i64::MAX);
-        let req = if prev {
+        let request = if prev {
+            get_temporal_prev_pos(node_param)
+        } else {
+            get_temporal_next_pos(node_param)
+        };
+        let Ok(request) = request else {
+            return self
+                .legacy_temporal_ids(engram_id, prev)
+                .await
+                .into_iter()
+                .map(|id| (id, 0))
+                .collect();
+        };
+        let Ok(response) = self.storage.client().query(request).send().await else {
+            return self
+                .legacy_temporal_ids(engram_id, prev)
+                .await
+                .into_iter()
+                .map(|id| (id, 0))
+                .collect();
+        };
+        parse_temporal_neighbors(&response, if prev { "prev" } else { "next" })
+    }
+
+    /// Legacy `.id()` neighbour read, kept as the fallback when the ordered
+    /// projection cannot be built or sent.
+    async fn legacy_temporal_ids(&self, engram_id: EngramId, prev: bool) -> Vec<EngramId> {
+        let node_param = i64::try_from(engram_id).unwrap_or(i64::MAX);
+        let request = if prev {
             match get_temporal_prev(node_param) {
                 Ok(r) => r,
                 Err(_) => return Vec::new(),
@@ -1544,12 +1891,10 @@ impl RetrievalPipeline {
                 Err(_) => return Vec::new(),
             }
         };
-        let resp: serde_json::Value = match self.storage.client().query(req).send().await {
-            Ok(v) => v,
-            Err(_) => return Vec::new(),
+        let Ok(response) = self.storage.client().query(request).send().await else {
+            return Vec::new();
         };
-        let key = if prev { "prev" } else { "next" };
-        parse_temporal_ids(&resp, key)
+        parse_temporal_ids(&response, if prev { "prev" } else { "next" })
     }
 
     /// Read-modify-write `activation_count + 1`. All failures are swallowed
@@ -1766,6 +2111,85 @@ mod tests {
             params.get("engram_id"),
             Some(helix_db::QueryValue::I64(7))
         ));
+    }
+
+    #[test]
+    fn sequence_walk_serializes_levels_and_omits_missing_document() {
+        let walk = SequenceWalk {
+            start_id: 7,
+            direction: "down".to_string(),
+            document_id: None,
+            levels: vec![
+                SequenceLevel {
+                    pos: 1,
+                    ids: vec![8, 9],
+                },
+                SequenceLevel {
+                    pos: 2,
+                    ids: vec![10],
+                },
+            ],
+        };
+        let json = serde_json::to_value(&walk).expect("walk serializes");
+        assert!(json.get("document_id").is_none());
+        assert_eq!(json["start_id"], 7);
+        assert_eq!(json["direction"], "down");
+        assert_eq!(json["levels"][0]["pos"], 1);
+        assert_eq!(json["levels"][0]["ids"], serde_json::json!([8, 9]));
+        assert_eq!(json["levels"][1]["ids"], serde_json::json!([10]));
+    }
+
+    #[test]
+    fn order_sentinels_normalize_to_none_but_zero_survives() {
+        let mut row = serde_json::json!({
+            "$id": 3,
+            "seq_head": -1,
+            "seq_pos": 0,
+            "seq_ord": 42,
+            "document_id": -1,
+            "chunk_ord": 0,
+            "domain": "",
+        });
+        normalize_order_row(&mut row);
+        let state = parse_order_state(&row).expect("row has an id sentinel absorbed");
+        assert_eq!(state.head, None);
+        assert_eq!(state.pos, Some(0));
+        assert_eq!(state.ord, Some(42));
+        assert_eq!(state.document_id, None);
+        assert_eq!(state.chunk_ord, Some(0));
+        assert_eq!(state.domain, None);
+
+        // A real row with an id parses fully, including a real document id.
+        let with_id = serde_json::json!({
+            "$id": 3,
+            "seq_head": 1,
+            "seq_pos": 2,
+            "document_id": 41,
+            "chunk_ord": 0,
+            "domain": "code.rust",
+        });
+        let state = parse_order_state(&with_id).expect("id present");
+        assert_eq!(state.head, Some(1));
+        assert_eq!(state.pos, Some(2));
+        assert_eq!(state.document_id, Some(41));
+        assert_eq!(state.chunk_ord, Some(0));
+        assert_eq!(state.domain.as_deref(), Some("code.rust"));
+    }
+
+    #[test]
+    fn temporal_neighbors_keep_fan_out_and_sort_by_pos_then_ord() {
+        let response = serde_json::json!({
+            "next": [
+                {"$id": 12, "seq_pos": 2, "seq_ord": 12},
+                {"$id": 10, "seq_pos": 1, "seq_ord": 10},
+                {"$id": 11, "seq_pos": 1, "seq_ord": 11},
+                {"$id": 10, "seq_pos": 1, "seq_ord": 10},
+            ]
+        });
+        assert_eq!(
+            parse_temporal_neighbors(&response, "next"),
+            vec![(10, 1), (11, 1), (12, 2)]
+        );
     }
 
     /// Live round-trip: vector search -> CRR -> activation bump -> reward.

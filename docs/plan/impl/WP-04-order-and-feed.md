@@ -357,6 +357,23 @@ fn search_engrams_in_document(query_embedding: Vec<f32>, document_id: i64, limit
 
 ---
 
+
+### Correction — predecessor traversal
+
+The original text above said predecessor neighbours use
+`in_e(Some("TemporalSequence")).out_n()`. **That is wrong.** Verified in
+`__vendors/helix-db/crates/ast/src/traversal.rs:2361-2370`:
+
+| method | returns |
+|---|---|
+| `out_n()` | the edge's **target** node |
+| `in_n()` | the edge's **source** node |
+
+For predecessor lookup, `in_e()` yields the incoming edges (A→B seen from B); the node we
+want is that edge's *source*, so it is `.in_n()`. Using `.out_n()` returns the node itself
+and the walk silently stands still. Successor lookup is `out_e().out_n()` — that pairing was
+already correct.
+
 ## DO NOT
 
 - **Do not** remove `connect_temporal_sequence_edge_with_pos`. The wave reads edges.

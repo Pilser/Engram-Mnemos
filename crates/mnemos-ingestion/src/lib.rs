@@ -36,6 +36,71 @@ pub const COMPRESSION_LEVEL_RAW: i64 = 0;
 /// Initial activation count for a new engram.
 pub const INITIAL_ACTIVATION_COUNT: i64 = 0;
 
+/// Sentinel for an absent order/membership property (`-1`, never `0`: node id
+/// `0` and `chunk_ord 0` are both real values).
+pub const SEQ_ABSENT: i64 = -1;
+
+/// Order/membership fields resolved before the node write.
+#[derive(Debug, Clone, Default)]
+pub struct SeqFields {
+    /// First engram id of the chain. `None` for a standalone ingest.
+    pub head: Option<EngramId>,
+    /// Position derived from the predecessor (or `0` at the head).
+    pub pos: i64,
+    /// Caller's explicit `--seq-pos` (fan-out at one position).
+    pub explicit_pos: Option<i64>,
+    pub document_id: Option<u64>,
+    pub chunk_ord: Option<i64>,
+    pub domain: Option<String>,
+}
+
+/// On-node order values after sentinels are applied.
+///
+/// `head`, `seq_pos`, `document_id` and `chunk_ord` use [`SEQ_ABSENT`] (-1) for
+/// "absent"; `domain` uses the empty string. This keeps the DSL's `add_n`
+/// property vector homogeneous: every tuple value is `i64`, except `domain`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedSeqFields {
+    pub head: i64,
+    pub pos: i64,
+    pub ord: i64,
+    pub document_id: i64,
+    pub chunk_ord: i64,
+    pub domain: String,
+}
+
+impl SeqFields {
+    /// Resolve the final on-node values for a freshly minted id.
+    ///
+    /// `seq_ord` is the new node id: ids are monotonic and unique, so this is
+    /// free and needs no `get_max_seq_ord` scan (which would be a regression
+    /// on a large store until a `seq_ord` index exists).
+    fn resolve(&self, new_id: i64) -> ResolvedSeqFields {
+        ResolvedSeqFields {
+            head: self
+                .head
+                .and_then(|h| i64::try_from(h).ok())
+                .unwrap_or(SEQ_ABSENT),
+            pos: self.explicit_pos.unwrap_or(self.pos),
+            ord: new_id,
+            document_id: self
+                .document_id
+                .and_then(|id| i64::try_from(id).ok())
+                .unwrap_or(SEQ_ABSENT),
+            chunk_ord: self.chunk_ord.unwrap_or(SEQ_ABSENT),
+            domain: self.domain.clone().unwrap_or_default(),
+        }
+    }
+}
+
+/// Read an optional id property written with the -1 sentinel.
+fn optional_id(value: &serde_json::Value) -> Option<EngramId> {
+    if value.as_i64() == Some(SEQ_ABSENT) {
+        return None;
+    }
+    json_id(value)
+}
+
 /// Full ingestion pipeline: ML providers plus the storage backend.
 ///
 /// `Storage` is held by value (it is not `Clone`). An optional
@@ -126,7 +191,9 @@ impl IngestionPipeline {
         engram_type: EngramType,
         importance: Option<f64>,
     ) -> mnemos_core::Result<EngramId> {
-        let outcome = self.ingest_inner(text, engram_type, importance).await;
+        let outcome = self
+            .ingest_inner(text, engram_type, importance, SeqFields::default())
+            .await;
         match &outcome {
             Ok(id) => mnemos_telemetry::global().record(
                 "mnemos-ingestion",
@@ -167,7 +234,28 @@ impl IngestionPipeline {
         prev_id: Option<EngramId>,
         seq_pos: Option<i64>,
     ) -> mnemos_core::Result<EngramId> {
-        let new_id = self.ingest_inner(text, engram_type, importance).await?;
+        // Resolve the predecessor's state BEFORE writing, so the node and the
+        // edge agree. A standalone ingest has no head: leaving `seq_head`
+        // absent keeps it from looking like a one-element chain.
+        let (head, pos, domain) = match prev_id {
+            Some(prev) => self.seq_state(prev).await?,
+            None => (None, 0_i64, None),
+        };
+        let new_id = self
+            .ingest_inner(
+                text,
+                engram_type,
+                importance,
+                SeqFields {
+                    head,
+                    pos,
+                    explicit_pos: seq_pos,
+                    document_id: None,
+                    chunk_ord: None,
+                    domain,
+                },
+            )
+            .await?;
         if let Some(prev) = prev_id {
             let req = match seq_pos {
                 Some(pos) => connect_temporal_sequence_edge_with_pos(
@@ -196,6 +284,51 @@ impl IngestionPipeline {
         Ok(new_id)
     }
 
+    /// Point-read one predecessor's order state (one `get_seq_state` call).
+    ///
+    /// Returns `(head, next_pos, domain)` where `head` is the predecessor's own
+    /// stored head or, for a legacy predecessor, the predecessor itself. The
+    /// edge `pos` write stays in [`Self::ingest_sequential`] for graph-only
+    /// consumers (the stimulation wave).
+    async fn seq_state(
+        &self,
+        prev_id: EngramId,
+    ) -> mnemos_core::Result<(Option<EngramId>, i64, Option<String>)> {
+        let request = get_seq_state(to_i64(prev_id)?).map_err(storage_error)?;
+        let response: serde_json::Value = self
+            .storage
+            .client()
+            .query(request)
+            .send()
+            .await
+            .map_err(storage_error)?;
+        let row = response
+            .get("prev")
+            .and_then(|v| match v {
+                serde_json::Value::Array(items) => items.first(),
+                other => Some(other),
+            });
+        let prev = row
+            .and_then(|r| r.get("$id").or_else(|| r.get("id")))
+            .and_then(json_id)
+            .unwrap_or(prev_id);
+        let head = row
+            .and_then(|r| r.get("seq_head"))
+            .and_then(optional_id)
+            .or(Some(prev));
+        let pos = row
+            .and_then(|r| r.get("seq_pos"))
+            .and_then(json_optional_i64)
+            .unwrap_or(0)
+            .saturating_add(1);
+        let domain = row
+            .and_then(|r| r.get("domain"))
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        Ok((head, pos, domain))
+    }
+
     /// The ingest workhorse shared by [`Self::ingest`] and
     /// [`Self::ingest_with_importance`] (telemetry wraps at that layer).
     ///
@@ -209,6 +342,7 @@ impl IngestionPipeline {
         text: &str,
         engram_type: EngramType,
         importance: Option<f64>,
+        seq: SeqFields,
     ) -> mnemos_core::Result<EngramId> {
         let score_fut = async {
             match importance {
@@ -228,6 +362,7 @@ impl IngestionPipeline {
         let concepts = concepts?;
         let timestamp = Utc::now().to_rfc3339();
 
+        let order = seq.resolve(SEQ_ABSENT);
         let request = create_full_engram(
             text.to_string(),
             emotional_charge,
@@ -239,11 +374,30 @@ impl IngestionPipeline {
             false,
             DEFAULT_DECAY_RATE,
             COMPRESSION_LEVEL_RAW,
+            order.head,
+            order.pos,
+            SEQ_ABSENT, // filled with the assigned id immediately after creation
+            order.document_id,
+            order.chunk_ord,
+            order.domain,
         )
         .map_err(storage_error)?;
         let response: serde_json::Value =
             self.storage.client().query(request).send().await.map_err(storage_error)?;
         let engram_id = parse_node_id(&response)?;
+
+        // `seq_ord = new node id`: ids are monotonic and unique, so this is a
+        // free tie-break and needs no `get_max_seq_ord` scan. The id is known
+        // only after the create, hence one small point write.
+        let node_param = to_i64(engram_id)?;
+        let request = set_engram_seq_ord(node_param, node_param).map_err(storage_error)?;
+        let _: serde_json::Value = self
+            .storage
+            .client()
+            .query(request)
+            .send()
+            .await
+            .map_err(storage_error)?;
 
         for concept in &concepts {
             let (concept_id, known_source_count) =
@@ -350,6 +504,13 @@ impl IngestionPipeline {
 
 /// Create the full `Engram` node: all scalar properties plus the embedding
 /// vector stored directly on the node.
+///
+/// Order/membership sentinels: `seq_head`, `seq_pos`, `seq_ord`, `document_id`
+/// and `chunk_ord` use `-1` for "absent" (never `0`: node id 0 and chunk 0 are
+/// real), and `domain` uses `""`. Readers map the sentinels back to `None`.
+/// `seq_ord` is written with the sentinel here and set to the assigned node id
+/// by `set_engram_seq_ord` in the same ingest (ids are monotonic, so no max
+/// scan is needed).
 #[query]
 fn create_full_engram(
     episode_raw: String,
@@ -362,6 +523,12 @@ fn create_full_engram(
     contradiction_flag: bool,
     decay_rate: f64,
     compression_level: i64,
+    seq_head: i64,
+    seq_pos: i64,
+    seq_ord: i64,
+    document_id: i64,
+    chunk_ord: i64,
+    domain: String,
 ) {
     write_batch()
         .var_as(
@@ -379,10 +546,49 @@ fn create_full_engram(
                     ("contradiction_flag", contradiction_flag),
                     ("decay_rate", decay_rate),
                     ("compression_level", compression_level),
+                    ("seq_head", seq_head),
+                    ("seq_pos", seq_pos),
+                    ("seq_ord", seq_ord),
+                    ("document_id", document_id),
+                    ("chunk_ord", chunk_ord),
+                    ("domain", domain),
                 ],
             ),
         )
         .returning(["engram"])
+}
+
+/// Read the order state of a predecessor so a chained ingest can extend the
+/// chain with one point read instead of a scan.
+#[query]
+fn get_seq_state(engram_id: i64) {
+    let _ = &engram_id;
+    read_batch()
+        .var_as(
+            "prev",
+            g().n(NodeRef::param("engram_id")).value_map(Some(vec![
+                "$id",
+                "seq_head",
+                "seq_pos",
+                "seq_ord",
+                "document_id",
+                "domain",
+            ])),
+        )
+        .returning(["prev"])
+}
+
+/// Set `seq_ord` to the assigned (monotonic) node id.
+#[query]
+fn set_engram_seq_ord(engram_id: i64, seq_ord: i64) {
+    let _ = &engram_id;
+    write_batch()
+        .var_as(
+            "updated",
+            g().n(NodeRef::param("engram_id"))
+                .set_property("seq_ord", seq_ord),
+        )
+        .returning(["updated"])
 }
 
 /// Create one `Concept` node for an extracted concept.
@@ -657,6 +863,21 @@ fn parse_node_id(response: &serde_json::Value) -> mnemos_core::Result<EngramId> 
     )))
 }
 
+/// Coerce an optional JSON integer property, mapping the -1 sentinel to
+/// `None`. Real zeroes (`seq_pos = 0`, `chunk_ord = 0`) are preserved.
+fn json_optional_i64(value: &serde_json::Value) -> Option<i64> {
+    if value.as_i64() == Some(SEQ_ABSENT) {
+        return None;
+    }
+    if let Some(n) = value.as_i64() {
+        return Some(n);
+    }
+    value
+        .as_u64()
+        .and_then(|n| i64::try_from(n).ok())
+        .or_else(|| value.as_str().and_then(|s| s.parse::<i64>().ok()))
+}
+
 /// Coerce a JSON `source_count` (`i64`, `u64`, or finite `f64`) to `i64`.
 fn json_source_count(value: &serde_json::Value) -> Option<i64> {
     if let Some(count) = value.as_i64() {
@@ -751,6 +972,12 @@ mod tests {
             false,
             DEFAULT_DECAY_RATE,
             COMPRESSION_LEVEL_RAW,
+            SEQ_ABSENT,
+            0,
+            SEQ_ABSENT,
+            SEQ_ABSENT,
+            SEQ_ABSENT,
+            String::new(),
         )
         .expect("engram query builds");
         assert_eq!(request.query_name(), Some("create_full_engram"));
@@ -809,6 +1036,82 @@ mod tests {
         assert!(matches!(
             params.get("source_count"),
             Some(helix_db::QueryValue::I64(3))
+        ));
+    }
+
+    #[test]
+    fn seq_fields_resolve_explicit_pos_and_standalone_head() {
+        let chained = SeqFields {
+            head: Some(4),
+            pos: 3,
+            explicit_pos: Some(9),
+            ..SeqFields::default()
+        };
+        let resolved = chained.resolve(100);
+        assert_eq!(resolved.head, 4);
+        // Explicit fan-out position overrides the computed one.
+        assert_eq!(resolved.pos, 9);
+        assert_eq!(resolved.ord, 100);
+
+        let standalone = SeqFields {
+            pos: 0,
+            ..SeqFields::default()
+        };
+        let resolved = standalone.resolve(7);
+        // No head on a standalone ingest: not a one-element chain.
+        assert_eq!(resolved.head, SEQ_ABSENT);
+        assert_eq!(resolved.pos, 0);
+        assert_eq!(resolved.ord, 7);
+    }
+
+    #[test]
+    fn sentinel_round_trip_reads_back_as_absent() {
+        let fields = SeqFields {
+            head: Some(5),
+            pos: 2,
+            document_id: None,
+            chunk_ord: None,
+            domain: None,
+            ..SeqFields::default()
+        };
+        let resolved = fields.resolve(100);
+        assert_eq!(resolved.document_id, SEQ_ABSENT);
+        assert_eq!(resolved.chunk_ord, SEQ_ABSENT);
+        assert_eq!(resolved.domain, "");
+        // -1 is absent, but real zeroes are preserved.
+        assert_eq!(
+            json_optional_i64(&serde_json::Value::Number(
+                serde_json::Number::from(resolved.document_id)
+            )),
+            None
+        );
+        assert_eq!(
+            json_optional_i64(&serde_json::Value::Number(serde_json::Number::from(0))),
+            Some(0)
+        );
+        assert_eq!(optional_id(&json!(-1)), None);
+        assert_eq!(optional_id(&json!(0)), Some(0));
+    }
+
+    #[test]
+    fn order_queries_build_typed_requests() {
+        let read = get_seq_state(7).expect("seq state read builds");
+        assert_eq!(read.query_name(), Some("get_seq_state"));
+        assert!(matches!(
+            read.request_type(),
+            helix_db::QueryRequestType::Read
+        ));
+        let params = read.parameters().expect("parameters present");
+        assert!(matches!(
+            params.get("engram_id"),
+            Some(helix_db::QueryValue::I64(7))
+        ));
+
+        let write = set_engram_seq_ord(7, 7).expect("seq_ord write builds");
+        assert_eq!(write.query_name(), Some("set_engram_seq_ord"));
+        assert!(matches!(
+            write.request_type(),
+            helix_db::QueryRequestType::Write
         ));
     }
 

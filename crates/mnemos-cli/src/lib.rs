@@ -23,7 +23,7 @@ use mnemos_core::{
 };
 use mnemos_ingestion::IngestionPipeline;
 use mnemos_mitosis::MitosisSplitter;
-use mnemos_retrieval::RetrievalPipeline;
+use mnemos_retrieval::{RetrievalPipeline, SequenceInfo, SequenceWalk};
 use mnemos_storage::Storage;
 use tokio::sync::Mutex;
 
@@ -73,6 +73,36 @@ fn get_concepts_for_identity(min_source_count: i64) {
                 .value_map(Some(vec!["$id", "name", "confidence", "source_count"])),
         )
         .returning(["concepts"])
+}
+
+/// Read a Document's `HasChunk` targets in one ordered pass.
+///
+/// A `Document` node is created by WP-09; until then an unknown id simply
+/// yields no rows (an empty feed, not an error).
+#[query]
+fn get_document_chunks(document_id: i64) {
+    let _ = &document_id;
+    read_batch()
+        .var_as(
+            "chunks",
+            g().n(NodeRef::param("document_id"))
+                .out_e(Some(mnemos_core::edges::HAS_CHUNK))
+                .out_n()
+                .value_map(Some(vec!["$id", "episode_raw", "chunk_ord", "seq_pos"])),
+        )
+        .returning(["chunks"])
+}
+
+/// One chunk of a document, in reading order.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct FeedChunk {
+    #[serde(rename = "$id")]
+    pub engram_id: EngramId,
+    #[serde(default)]
+    pub episode_raw: String,
+    pub chunk_ord: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq_pos: Option<i64>,
 }
 
 /// Create an Identity trait node.
@@ -342,6 +372,9 @@ impl Cli {
     }
 
     /// Follow a sequential chain (`TemporalSequence`) from `start_id`.
+    ///
+    /// Keeps the flat `Vec<EngramId>` contract (five callers depend on it);
+    /// fan-out siblings are now included in order instead of dropped.
     pub async fn follow_sequence(
         &self,
         start_id: EngramId,
@@ -353,6 +386,55 @@ impl Cli {
             .await
             .follow_sequence(start_id, depth, dir)
             .await
+    }
+
+    /// Leveled sequential walk, preserving fan-out siblings per position.
+    pub async fn follow_sequence_leveled(
+        &self,
+        start_id: EngramId,
+        depth: usize,
+        dir: &str,
+    ) -> Result<SequenceWalk> {
+        self.retrieval
+            .lock()
+            .await
+            .follow_sequence_leveled(start_id, depth, dir)
+            .await
+    }
+
+    /// Read a document's chunks in `chunk_ord` order, starting at `from`.
+    ///
+    /// Pure ordered read: no vector search, no reranker, no LLM. An unknown
+    /// document id (WP-09 has not created it yet) returns an empty list.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MnemosError::Storage`] on id overflow, query build or
+    /// transport failure.
+    pub async fn feed(
+        &self,
+        document_id: u64,
+        from: usize,
+        limit: usize,
+    ) -> Result<Vec<FeedChunk>> {
+        let id = i64::try_from(document_id).map_err(|_| {
+            MnemosError::Storage(format!("document id overflow: {document_id}"))
+        })?;
+        let request = get_document_chunks(id).map_err(|e| MnemosError::Storage(e.to_string()))?;
+        let response: serde_json::Value = self
+            .storage
+            .client()
+            .query(request)
+            .send()
+            .await
+            .map_err(|e| MnemosError::Storage(e.to_string()))?;
+        Ok(parse_feed_chunks(&response)
+            .into_iter()
+            .filter(|chunk| {
+                usize::try_from(chunk.chunk_ord).unwrap_or(usize::MAX) >= from
+            })
+            .take(limit)
+            .collect())
     }
 
     /// Ingest one memory with an explicit type and optional importance
@@ -469,6 +551,9 @@ impl Cli {
         if top.is_empty() {
             return Ok("I don't know".to_string());
         }
+        // Read the compat flag once per render, not per row, and branch only
+        // here in the CLI renderer — never in the retrieval pipeline.
+        let flat = seq_flat_enabled();
         let mut out = String::new();
         for r in top {
             let snippet: String = r.episode_raw.chars().take(60).collect();
@@ -476,23 +561,13 @@ impl Cli {
                 "[Memory: {} (relevance: {:.2})]\n{} [importance: {:.2}]\n",
                 snippet, r.resonance_score, r.episode_raw, r.importance_score
             ));
-            // Sequential annotation (best-effort, no error)
-            if let Some(seq) = self.sequence_info(r.engram_id).await {
-                out.push_str(&format!(
-                    "[sequential: pos={} head={} prev={} next={}]\n",
-                    seq.position,
-                    seq.head_id.map_or("-".to_string(), |id| id.to_string()),
-                    seq.prev_id.map_or("-".to_string(), |id| id.to_string()),
-                    if seq.next_ids.is_empty() {
-                        "-".to_string()
-                    } else {
-                        seq.next_ids
-                            .iter()
-                            .map(|id| id.to_string())
-                            .collect::<Vec<_>>()
-                            .join(",")
-                    }
-                ));
+            if let Some(annotation) = render_row_annotation(&r, flat) {
+                // Order is on the row now: zero extra DB reads for this hit.
+                out.push_str(&annotation);
+            } else if let Some(seq) = self.sequence_info(r.engram_id).await {
+                // Legacy rows have no stored order: the walk path still
+                // annotates them (best-effort, no error).
+                out.push_str(&render_legacy_annotation(&seq));
             }
         }
         Ok(out)
@@ -922,6 +997,95 @@ fn count_value(value: &serde_json::Value) -> u64 {
     }
 }
 
+/// `MNEMOS_SEQ_FLAT=1` restores the old flat annotation shape. Parsed once
+/// per render by the caller; the pipeline never sees this flag.
+fn seq_flat_enabled() -> bool {
+    let value = std::env::var("MNEMOS_SEQ_FLAT").unwrap_or_default();
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    )
+}
+
+/// Render order straight from a surfaced row: no storage read, no walk.
+/// `flattened` uses the legacy `[sequential: pos head prev next]` text shape;
+/// prev/next are not on the row, so they show as `-`.
+fn render_row_annotation(r: &ResonanceResult, flattened: bool) -> Option<String> {
+    let pos = r.seq_pos?;
+    let head = r
+        .seq_head
+        .map_or_else(|| "-".to_string(), |id| id.to_string());
+    if flattened {
+        return Some(format!(
+            "[sequential: pos={pos} head={head} prev=- next=-]\n"
+        ));
+    }
+    let chunk = r
+        .chunk_ord
+        .map(|ord| format!(" chunk_ord={ord}"))
+        .unwrap_or_default();
+    Some(format!(
+        "[sequential: pos={pos} head={head}{chunk}]\n"
+    ))
+}
+
+/// Legacy annotation from the existing head walk (prev/next are available
+/// there, unlike on a modern row).
+fn render_legacy_annotation(seq: &SequenceInfo) -> String {
+    format!(
+        "[sequential: pos={} head={} prev={} next={}]\n",
+        seq.position,
+        seq.head_id.map_or("-".to_string(), |id| id.to_string()),
+        seq.prev_id.map_or("-".to_string(), |id| id.to_string()),
+        if seq.next_ids.is_empty() {
+            "-".to_string()
+        } else {
+            seq.next_ids
+                .iter()
+                .map(|id| id.to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        }
+    )
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+struct FeedRow {
+    #[serde(rename = "$id", default)]
+    id: Option<EngramId>,
+    #[serde(default)]
+    episode_raw: String,
+    #[serde(default)]
+    chunk_ord: Option<i64>,
+    #[serde(default)]
+    seq_pos: Option<i64>,
+}
+
+/// Parse and order a `get_document_chunks` response. Rows with a sentinel
+/// (`-1`) chunk order are not chunks and are skipped.
+fn parse_feed_chunks(response: &serde_json::Value) -> Vec<FeedChunk> {
+    let rows: &[serde_json::Value] = match response.get("chunks") {
+        Some(serde_json::Value::Array(items)) => items,
+        Some(item) if item.is_object() => std::slice::from_ref(item),
+        _ => return Vec::new(),
+    };
+    let mut chunks: Vec<FeedChunk> = rows
+        .iter()
+        .filter_map(|item| serde_json::from_value::<FeedRow>(item.clone()).ok())
+        .filter_map(|row| {
+            let chunk_ord = row.chunk_ord.filter(|ord| *ord >= 0)?;
+            Some(FeedChunk {
+                engram_id: row.id?,
+                episode_raw: row.episode_raw,
+                chunk_ord,
+                seq_pos: row.seq_pos.filter(|pos| *pos >= 0),
+            })
+        })
+        .collect();
+    chunks.sort_by_key(|chunk| chunk.chunk_ord);
+    chunks
+}
+
 #[derive(Debug, Clone, serde::Deserialize)]
 struct ConceptCandidate {
     #[serde(rename = "$id")]
@@ -1145,6 +1309,78 @@ mod tests {
         );
         assert_eq!(count_binding(&json!({}), "engrams"), 0);
         assert_eq!(count_binding(&json!({"engrams": null}), "engrams"), 0);
+    }
+
+    fn order_result(
+        seq_pos: Option<i64>,
+        seq_head: Option<EngramId>,
+        chunk_ord: Option<i64>,
+    ) -> ResonanceResult {
+        ResonanceResult {
+            engram_id: 7,
+            resonance_score: 0.9,
+            episode_raw: "episode".to_string(),
+            emotional_charge: 0.0,
+            importance_score: 0.5,
+            identity_alignment: 1.0,
+            semantic_sim: 0.9,
+            recency_weight: 1.0,
+            reward_score: 0.0,
+            reward_factor: 1.0,
+            seq_head,
+            seq_pos,
+            document_id: None,
+            chunk_ord,
+            domain: None,
+            artifacts: Vec::new(),
+            documents: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn row_annotation_renders_from_row_without_a_walk() {
+        let modern = order_result(Some(3), Some(1), Some(4));
+        let text = render_row_annotation(&modern, false).expect("modern row annotates");
+        assert_eq!(text, "[sequential: pos=3 head=1 chunk_ord=4]\n");
+
+        // The flat compat shape drops row-only extras and keeps old fields.
+        let flat = render_row_annotation(&modern, true).expect("flat row annotates");
+        assert_eq!(flat, "[sequential: pos=3 head=1 prev=- next=-]\n");
+
+        // A legacy row has no order on the row, so the caller falls back to
+        // the walk path instead of rendering a bogus position.
+        let legacy = order_result(None, None, None);
+        assert!(render_row_annotation(&legacy, false).is_none());
+    }
+
+    #[test]
+    fn legacy_annotation_keeps_walk_fields() {
+        let seq = SequenceInfo {
+            sequential: true,
+            position: 2,
+            head_id: Some(1),
+            prev_id: Some(2),
+            next_ids: vec![4, 5],
+        };
+        assert_eq!(
+            render_legacy_annotation(&seq),
+            "[sequential: pos=2 head=1 prev=2 next=4,5]\n"
+        );
+    }
+
+    #[test]
+    fn feed_rows_sorted_with_sentinels_skipped() {
+        let response = json!({"chunks": [
+            {"$id": 3, "episode_raw": "third", "chunk_ord": 2, "seq_pos": 2},
+            {"$id": 1, "episode_raw": "first", "chunk_ord": 0, "seq_pos": 0},
+            {"$id": 2, "episode_raw": "not a chunk", "chunk_ord": -1, "seq_pos": -1}
+        ]});
+        let chunks = parse_feed_chunks(&response);
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[0].chunk_ord, 0);
+        assert_eq!(chunks[0].seq_pos, Some(0));
+        assert_eq!(chunks[1].engram_id, 3);
+        assert_eq!(chunks[1].chunk_ord, 2);
     }
 
     #[tokio::test]
