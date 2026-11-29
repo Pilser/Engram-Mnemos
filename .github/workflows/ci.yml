@@ -52,12 +52,39 @@ jobs:
       - name: Install sccache
         uses: mozilla-actions/sccache-action@v0.0.9
 
+      # wild is the linker `.cargo/config.toml` pins (linker = "clang",
+      # rustflags = ["-C", "link-arg=-fuse-ld=wild"]). rustc hands
+      # `-fuse-ld=wild` to clang, which then looks for `ld.wild` on PATH —
+      # so both pieces must exist or the first build script fails to link.
       - name: Install wild linker
+        env:
+          # Bump deliberately. A floating "latest" makes a green build
+          # unreproducible when upstream changes flag handling.
+          WILD_VERSION: "0.11.0"
         run: |
-          curl -sL https://github.com/wild-linker/wild/releases/download/0.10.0/wild-linker-0.10.0-x86_64-unknown-linux-gnu.tar.gz | tar xz -C /tmp
-          sudo cp /tmp/wild-linker-0.10.0-x86_64-unknown-linux-gnu/wild /usr/local/bin/wild
+          set -euo pipefail
+
+          if ! command -v clang >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq clang
+          fi
+          clang --version | head -1
+
+          url="https://github.com/wild-linker/wild/releases/download/${WILD_VERSION}/wild-linker-${WILD_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          curl -sSfL "$url" | tar xz -C /tmp
+          sudo install -m755 "/tmp/wild-linker-${WILD_VERSION}-x86_64-unknown-linux-gnu/wild" /usr/local/bin/wild
           sudo ln -sf /usr/local/bin/wild /usr/local/bin/ld.wild
           wild --version
+          command -v ld.wild
+
+          # Prove the exact mechanism the config relies on: clang invoked with
+          # -fuse-ld=wild, on a program that touches libc, that then runs.
+          # A bare `wild --version` would pass even if clang could not find it.
+          tmp="$(mktemp -d)"
+          printf 'int main(void){return 0;}' > "$tmp/t.c"
+          clang -fuse-ld=wild "$tmp/t.c" -o "$tmp/t"
+          "$tmp/t"
+          echo "linker smoke test OK"
 
       - name: Cache Rust
         uses: Swatinem/rust-cache@v2

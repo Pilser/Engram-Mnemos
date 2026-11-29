@@ -16,6 +16,16 @@ If `cargo check` fails with `linker clang not found`, this machine lacks the `cl
 RUSTFLAGS="" CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=gcc cargo check -p <crate>
 ```
 
+To fix it properly instead of working around it (needs sudo):
+
+```sh
+sudo apt install clang          # the driver the config names
+cargo install wild-linker       # the linker; must be on PATH as wild + ld.wild
+```
+
+`rust-lld` ships with every toolchain and looks like an alternative, but it links against
+glibc without gcc's implicit flags and the resulting binaries segfault. Do not use it.
+
 ## What CI runs
 
 `.github/workflows/ci.yml`:
