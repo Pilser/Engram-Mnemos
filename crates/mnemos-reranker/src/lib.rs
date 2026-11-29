@@ -378,6 +378,13 @@ mod tests {
             recency_weight: 1.0,
             reward_score,
             reward_factor,
+            seq_head: None,
+            seq_pos: None,
+            document_id: None,
+            chunk_ord: None,
+            domain: None,
+            artifacts: Vec::new(),
+            documents: Vec::new(),
         }
     }
 

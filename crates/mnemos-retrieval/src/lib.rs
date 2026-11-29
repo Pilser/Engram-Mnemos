@@ -343,6 +343,13 @@ pub fn compute_resonance_with_alignment(
                 recency_weight: recency,
                 reward_score: c.reward_score,
                 reward_factor,
+                seq_head: c.seq_head,
+                seq_pos: c.seq_pos,
+                document_id: c.document_id,
+                chunk_ord: c.chunk_ord,
+                domain: c.domain.clone(),
+                artifacts: Vec::new(),
+                documents: Vec::new(),
             }
         })
         .collect::<Vec<_>>();
@@ -1237,6 +1244,13 @@ impl RetrievalPipeline {
                 recency_weight: recency,
                 reward_score: candidate.reward_score,
                 reward_factor,
+                seq_head: candidate.seq_head,
+                seq_pos: candidate.seq_pos,
+                document_id: candidate.document_id,
+                chunk_ord: candidate.chunk_ord,
+                domain: candidate.domain.clone(),
+                artifacts: Vec::new(),
+                documents: Vec::new(),
             });
             wave_added += 1;
         }
@@ -1595,6 +1609,11 @@ mod tests {
             reward_context: Vec::new(),
             reward_updated_at: String::new(),
             distance,
+            seq_head: None,
+            seq_pos: None,
+            document_id: None,
+            chunk_ord: None,
+            domain: None,
         }
     }
 

@@ -53,6 +53,27 @@ pub struct Engram {
     /// 1536-dim embedding, stored directly on node.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub embedding: Option<Vec<f32>>,
+    // ---- order (§documents-artifacts-and-feed A2) ----
+    /// First engram id of this sequential chain. None = not sequential.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq_head: Option<EngramId>,
+    /// 0-based position in the chain. Fan-out siblings share a value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq_pos: Option<i64>,
+    /// Global tie-break, monotonic with write order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq_ord: Option<i64>,
+    // ---- document membership (§05) ----
+    /// Owning Document node id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_id: Option<u64>,
+    /// 0-based reading order inside the Document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chunk_ord: Option<i64>,
+    // ---- domains (§07) ----
+    /// Domain slug; "shared" for legacy/unrouted rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
 }
 
 /// Knowledge concept linked from engrams via Recalls / `AbstractsTo`.
@@ -66,6 +87,9 @@ pub struct Concept {
     /// Optional centroid of recalling engrams' embeddings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub embedding: Option<Vec<f32>>,
+    /// Domain slug. With domains enabled, identity is (domain, name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
 }
 
 /// Personality trait fed by Concept via Defines edges.
@@ -78,6 +102,8 @@ pub struct Identity {
     /// Resistance to change (0.0-1.0).
     pub stability: f64,
     pub last_updated: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
 }
 
 /// Concept extracted by LLM at ingestion time.
@@ -125,6 +151,16 @@ pub struct EngramCandidate {
     pub reward_updated_at: String,
     #[serde(rename = "$distance", default)]
     pub distance: f64,
+    #[serde(default)]
+    pub seq_head: Option<EngramId>,
+    #[serde(default)]
+    pub seq_pos: Option<i64>,
+    #[serde(default)]
+    pub document_id: Option<u64>,
+    #[serde(default)]
+    pub chunk_ord: Option<i64>,
+    #[serde(default)]
+    pub domain: Option<String>,
 }
 
 /// Five-factor CRR scoring output.
@@ -144,6 +180,20 @@ pub struct ResonanceResult {
     /// Applied reward factor after context gating + decay (neutral = 1.0).
     #[serde(default = "default_reward_factor")]
     pub reward_factor: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq_head: Option<EngramId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq_pos: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chunk_ord: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artifacts: Vec<ArtifactRef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub documents: Vec<DocumentRef>,
 }
 
 /// Neutral reward factor (no learned effect).
@@ -171,6 +221,156 @@ pub struct ConsolidationReport {
 
 /// Embedding dimension used everywhere (`OpenAI` text-embedding-3-small).
 pub const EMBEDDING_DIM: usize = 1536;
+
+// ---------------------------------------------------------------------------
+// New node types (docs/documents-artifacts-and-feed, docs/multi-domain-*)
+// ---------------------------------------------------------------------------
+
+/// Logical container with a fixed reading order. NOT a memory: no embedding,
+/// no reward, no decay.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Document {
+    pub id: Option<u64>,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default = "shared_domain")]
+    pub domain: String,
+    /// File this came from, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_artifact: Option<u64>,
+    /// Maintained counter (cheap, avoids a scan in status/feed).
+    #[serde(default)]
+    pub chunk_count: i64,
+    /// Next append position; `document info` returns it for crash resume.
+    #[serde(default)]
+    pub next_ord: i64,
+    /// Last chunk id, so append is one point read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail_id: Option<u64>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// File metadata. Bytes live on disk (CAS), never here.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Artifact {
+    pub id: Option<u64>,
+    /// Content hash: CAS key + dedupe key. Immutable.
+    pub sha256: String,
+    /// "cas" | "file" | "url"
+    pub storage: String,
+    /// Derived from sha256 (cas) or an allow-listed path / URL.
+    pub locator: String,
+    pub size_bytes: i64,
+    pub mime: String,
+    /// "document" | "code" | "image" | "data" | "archive" | "other"
+    pub kind: String,
+    pub title: String,
+    /// The searchable text. BM25 indexes this property.
+    pub description: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_id: Option<u64>,
+    #[serde(default = "shared_domain")]
+    pub domain: String,
+    /// ONE vector: embed(title + description + tags).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding: Option<Vec<f32>>,
+    pub created_at: String,
+    #[serde(default)]
+    pub source_uri: String,
+}
+
+/// Logical domain. One per namespace.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Domain {
+    pub id: Option<u64>,
+    /// Stable slug: "medicine", "code.rust", "cooking".
+    pub name: String,
+    /// Fed to the router as the option description.
+    #[serde(default)]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// Centroid of member engrams (routing hint only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding: Option<Vec<f32>>,
+    /// true => excluded from default recall/find.
+    #[serde(default)]
+    pub quarantine: bool,
+    pub created_at: String,
+}
+
+/// Per-domain calibrated thresholds + counters (decision doc Part E).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DomainPolicy {
+    pub id: Option<u64>,
+    pub domain: String,
+    pub tau_relevance: f64,
+    pub tau_abstain: f64,
+    pub tau_route_in: f64,
+    pub tau_route_out: f64,
+    /// Samples behind the current thresholds; 0 = still at defaults.
+    #[serde(default)]
+    pub sample_count: i64,
+    #[serde(default)]
+    pub rewarded: i64,
+    #[serde(default)]
+    pub unrewarded: i64,
+    pub updated_at: String,
+}
+
+/// Cross-domain canonical entity (decision doc A6).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CanonicalEntity {
+    pub id: Option<u64>,
+    pub name: String,
+    #[serde(rename = "type", default)]
+    pub entity_type: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding: Option<Vec<f32>>,
+    pub created_at: String,
+}
+
+/// One file attached to a surfaced engram, with the edge's own caption.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArtifactRef {
+    pub artifact_id: u64,
+    /// From the `AttachedTo` edge, not the Artifact node: the same file can carry
+    /// different captions in different places (§B3a).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub caption: String,
+    #[serde(default)]
+    pub ord: i64,
+    pub kind: String,
+    pub title: String,
+    pub mime: String,
+    pub size_bytes: i64,
+    /// Ready-to-fetch path: "/artifact/<id>".
+    pub url: String,
+}
+
+/// One document this engram sits in.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocumentRef {
+    pub document_id: u64,
+    pub title: String,
+    pub chunk_ord: i64,
+}
+
+/// Default domain for legacy/unrouted rows.
+#[must_use]
+pub fn shared_domain() -> String {
+    "shared".to_string()
+}
+
+/// Reserved quarantine domain for low-confidence routing.
+pub const DOMAIN_SHARED: &str = "shared";
+pub const DOMAIN_UNSORTED: &str = "unsorted";
 
 /// Compute cosine similarity in f64 precision.
 #[must_use]
@@ -238,5 +438,60 @@ mod tests {
         let c = compute_centroid(&[vec![1.0, 3.0], vec![3.0, 1.0]]);
         assert!((c[0] - 2.0).abs() < 1e-6);
         assert!((c[1] - 2.0).abs() < 1e-6);
+    }
+
+    // Guards WP-01's only real invariant: a store written before the new
+    // fields existed must still parse. If any future field lands without
+    // #[serde(default)], this fails before it can break a live database.
+    #[test]
+    fn legacy_engram_json_deserializes_with_new_fields_none() {
+        let json = r#"{
+            "id": 1,
+            "episode_raw": "legacy memory",
+            "emotional_charge": 0.25,
+            "importance_score": 0.75,
+            "decay_rate": 0.1,
+            "activation_count": 2,
+            "timestamp": "2024-01-01T00:00:00Z",
+            "engram_type": "episodic",
+            "compression_level": 0,
+            "contradiction_flag": false
+        }"#;
+        let engram: Engram = serde_json::from_str(json).expect("legacy fixture must parse");
+        assert_eq!(engram.seq_head, None);
+        assert_eq!(engram.seq_pos, None);
+        assert_eq!(engram.seq_ord, None);
+        assert_eq!(engram.document_id, None);
+        assert_eq!(engram.chunk_ord, None);
+        assert_eq!(engram.domain, None);
+    }
+
+    // A duplicated label silently merges two edge types in the graph.
+    // Cheap to check, expensive to debug.
+    #[test]
+    fn edge_labels_are_unique() {
+        use std::collections::HashSet;
+        let labels = [
+            crate::edges::RECALLS,
+            crate::edges::ABSTRACTS_TO,
+            crate::edges::REINFORCES,
+            crate::edges::CONTRADICTS,
+            crate::edges::DEFINES,
+            crate::edges::SPAWNED_FROM,
+            crate::edges::TEMPORAL_SEQUENCE,
+            crate::edges::HAS_CHUNK,
+            crate::edges::CHUNK_OF,
+            crate::edges::REFERENCES,
+            crate::edges::ATTACHED_TO,
+            crate::edges::MENTIONS,
+            crate::edges::IN_DOMAIN,
+            crate::edges::DERIVED_FROM,
+            crate::edges::RELATED_TO,
+            crate::edges::SUPERSEDES,
+            crate::edges::SAME_AS,
+            crate::edges::RELATED_ACROSS,
+        ];
+        let unique: HashSet<&str> = labels.iter().copied().collect();
+        assert_eq!(unique.len(), labels.len());
     }
 }
