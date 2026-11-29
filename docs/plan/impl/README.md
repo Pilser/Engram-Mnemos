@@ -52,12 +52,14 @@ and CI is the verdict.
 | [WP-03](WP-03-indexes.md) | Indexes & setup | A | `mnemos-cli`, `mnemos-app` | T-3 |
 | [WP-04](WP-04-order-and-feed.md) | Order & feed | B | ingestion, retrieval, cli | O-1, O-2 |
 | [WP-05](WP-05-graph-mutation.md) | Graph mutation | B | storage, cli, app | G-1, G-2 |
-| [WP-06](WP-06-artifacts.md) | Artifacts | B | `mnemos-artifacts` (new), mcp-http | A-1..A-3 |
+| [WP-06a](WP-06a-artifacts-store.md) | Artifacts: store & register | B | `mnemos-artifacts` (new) | A-1, A-2 |
+| [WP-06b](WP-06b-artifacts-find.md) | Artifacts: find & download | B | `mnemos-artifacts`, mcp-http | A-3 |
 | [WP-07](WP-07-decision-gateway.md) | Decision gateway | B | `mnemos-decision-gateway` (new) | D-1, D-2 |
 | [WP-08](WP-08-provider-transport.md) | Provider transport | D | llm-openai, embedding-openai | D-3 |
 | [WP-09](WP-09-documents.md) | Documents | C | ingestion, cli | O-3 |
 | [WP-10](WP-10-domains.md) | Domains | C | core, ingestion, retrieval, consolidation, cli | D-4, D-5 |
-| [WP-11](WP-11-decision-coverage.md) | Decision coverage | C | 8 crates | D-6..D-8 |
+| [WP-11a](WP-11a-decision-ingest.md) | Decision coverage: ingest | C | tagger, scorer, extractor, ingestion | D-6, D-7 |
+| [WP-11b](WP-11b-decision-consolidation.md) | Decision coverage: consolid. & recall | C | contradiction, mitosis, consolidation, retrieval | D-8 |
 | [WP-12](WP-12-surfaces.md) | Surfaces | D | app, mcp-* | S-1, S-2 |
 | [WP-13](WP-13-unix-socket.md) | Unix socket | D | mcp-http, app | S-3 |
 | [WP-14](WP-14-telemetry-status.md) | Telemetry & status | E | telemetry, app | S-4 |
@@ -78,8 +80,8 @@ Never renumber a shipped slice. Append new ones.
 
 ```
 Wave A (serial)      WP-01 → WP-02 → WP-03            contracts: node shapes + config frozen
-Wave B (parallel)    WP-04  WP-05  WP-06  WP-07
-Wave C (parallel)    WP-09  WP-10  WP-11
+Wave B (parallel)    WP-04  WP-05  WP-06a→06b  WP-07
+Wave C (parallel)    WP-09  WP-10  WP-11a→11b
 Wave D (parallel)    WP-08  WP-12  WP-13
 Wave E (serial)      WP-14 → WP-15
 ```
@@ -97,10 +99,10 @@ Wave E (serial)      WP-14 → WP-15
 
 | Slot | Wave B | Wave C | Wave D |
 |---|---|---|---|
-| 1 | WP-04 order & feed | WP-11 decision coverage | WP-12 surfaces |
-| 2 | WP-06 artifacts | WP-10 domains | WP-13 unix socket |
-| 3 | WP-07 decision gateway | WP-09 documents (after 04) | WP-08 provider transport |
-| 4 | WP-05 graph mutation | — | — |
+| 1 | WP-04 order & feed | WP-11b decision: consolidation | WP-12 surfaces |
+| 2 | WP-06a artifacts store | WP-10 domains | WP-13 unix socket |
+| 3 | WP-07 decision gateway | WP-11a decision: ingest | WP-08 provider transport |
+| 4 | WP-05 graph mutation | WP-09 documents (after 04) | — |
 
 Wave A is one agent, serial. Wave E is one agent.
 

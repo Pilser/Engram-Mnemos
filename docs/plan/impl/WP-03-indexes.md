@@ -148,9 +148,33 @@ Keep the current ordering guarantee: **bind before opening storage**
 
 ## Handoff note
 
-_Not started. Filled by the implementing agent on completion; append, do not replace._
+_Built 2026-11-30, commit `4cd998d`, CI run `46319163858` (workspace check green)._
 
 **Landed:**
-**Tests:**
+- `INDEX_VERSION = 2` and `IndexReport { version, created, present }`.
+- `create_index_request(IndexSpec, name)` — hand-built `QueryRequest`, same reason the old
+  single-vector-index builder was: the `#[query]` macro cannot express `NonZeroUsize`.
+- `index_specs(dim)` — the ten indexes in documented order.
+- `Cli::ensure_indexes(dim)`; `setup_vector_index(usize)` kept as a thin wrapper so the
+  `/setup` route and existing callers are unchanged.
+- `mnemos-app`: `StampState { Fresh, Upgrade, Current, DimMismatch }` + pure
+  `stamp_state(json, dim)`; versioned stamp `{version,dim,at}` at `.indexes-v2.ok`;
+  `index_status()` for `/status` (reads the file, never the DB).
+
+**Failure policy (deliberate):** a vector-index failure **aborts** with the index named —
+recall cannot work without it. Any other index failure is recorded and the loop continues,
+so one bad label cannot block startup.
+
+**Dimension is checked before version** in `stamp_state`. A store built at 384 cannot be
+queried at 1536; checking version first would "upgrade" the stamp and then produce garbage
+instead of refusing.
+
 **Deviations from this doc:**
-**Opened:** (CR-nnn / BUG-nnn, or none)
+- `Concept.name` and `Concept.domain` are two single-property equality indexes, not one
+  composite. Verified `IndexSpec::NodeEquality` takes one property
+  (`__vendors/helix-db/crates/ast/src/index.rs:57-120`); no composite form exists.
+  Consequence stated in the WP: `(domain,name)` uniqueness stays a write-path concern.
+- `find`/`artifact.*` indexes are created now even though WP-06 is what uses them. Creating
+  an index on a label with no nodes is a no-op, and it means WP-06 never has to touch setup.
+
+**Opened:** none.

@@ -14,7 +14,7 @@ Legend: `todo` · `in flight` · `review` · `done` · `blocked`
 |---|---|---|---|---|
 | WP-01 Core types | T-1 | **done** | worker / hy4-flash-free | CI `46314668887` green. All types landed; 4 downstream literals fixed by propagation. |
 | WP-02 Config | T-2 | **done** | worker / hy4-flash-free | CI `46318578111` green (workspace check). 4 config structs, 14 tests, `.env.example` + README section. |
-| WP-03 Indexes | T-3 | todo | — | next; note `Concept` needs two single-property indexes |
+| WP-03 Indexes | T-3 | **done** | worker / hy4-flash-free | CI `46319163858` green. 10 indexes; versioned stamp; dim checked before version. |
 
 **Wave A exit:** `cargo check` green, legacy fixture parses, `ping`-level behaviour
 unchanged, `ensure_indexes` creates all nine.
@@ -25,7 +25,7 @@ unchanged, `ensure_indexes` creates all nine.
 
 | WP | Slices | Status | Owner | Notes |
 |---|---|---|---|---|
-| WP-04 Order & feed | O-1, O-2 | todo | — | needs WP-03 for the `seq_ord` path choice |
+| WP-04 Order & feed | O-1, O-2 | **done** | worker / hy4-flash-free | CI `46320170459` green. Order on node; fan-out preserved; `feed`; annotation read-free. 2 rounds (hit 40-step cap). |
 | WP-05 Graph mutation | G-1, G-2 | todo | — | needs WP-01 only; can start early |
 | WP-06 Artifacts | A-1..A-3 | todo | — | needs WP-03 (indexes) before `find` |
 | WP-07 Decision gateway | D-1, D-2 | todo | — | needs WP-02 only; unblocks WP-10/11 |

@@ -412,9 +412,41 @@ already correct.
 
 ## Handoff note
 
-_Not started. Filled by the implementing agent on completion; append, do not replace._
+_Built 2026-11-30, commit `21076d0`, CI run `46320170459` (workspace check green).
+Took two rounds — the agent hit its 40-step cap after ingestion and was resumed._
 
 **Landed:**
-**Tests:**
-**Deviations from this doc:**
-**Opened:** (CR-nnn / BUG-nnn, or none)
+- `create_full_engram` writes the six order/membership properties in the same `add_n`.
+  Sentinels: `SEQ_ABSENT = -1` for ids/ordinals, `""` for domain.
+- `SeqFields` + `ResolvedSeqFields`; `SeqFields::resolve(new_id)` applies the sentinels and
+  sets `seq_ord = new_id` (ids are monotonic — no max scan).
+- `get_seq_state` point read; `ingest_sequential` resolves the predecessor's state **before**
+  the write, so node and edge cannot disagree.
+- `search_engrams_full` / `get_engram_full` project the six fields.
+- `OrderState` + sentinel normalization (`-1` → `None`, real `0` preserved).
+- `temporal_neighbors` → `(id, pos)` sorted by `(pos, seq_ord)`.
+- `sequence_info` reads the row; legacy fallback capped at 256 hops with telemetry.
+- `follow_sequence` keeps `Vec<EngramId>` (five callers); `follow_sequence_leveled` returns
+  `SequenceWalk { start_id, direction, document_id, levels }`.
+- CLI annotation renders from row fields — zero extra reads for modern rows, walk only for
+  legacy rows without `seq_pos`.
+- `MNEMOS_SEQ_FLAT=1` branch lives in the renderer only.
+- `FeedChunk` + `Cli::feed`; returns empty when no `Document` exists.
+
+**Correction to this doc (important):** the text above says predecessors use
+`in_e(...).out_n()`. That is wrong. `out_n()` returns an edge's *target*; `in_n()` returns
+its *source* (`__vendors/helix-db/crates/ast/src/traversal.rs:2361-2370`). Predecessor
+lookup is `in_e().in_n()` — with `out_n()` the walk returns the node itself and silently
+stands still. The implementation uses `in_n()`; the doc has been corrected.
+
+**Deviations:**
+- `Cli::follow_sequence` unchanged to avoid breaking `mnemos-app`, `-mcp-tools`, `-mcp-http`,
+  `-mcp-server`. The leveled variant is new and unused until WP-12.
+- `MNEMOS_SEQ_FLAT=1` renders `-` for prev/next in text annotations because those values are
+  not on the row; the legacy `sequential_chain` JSON shape is preserved by leaving
+  `Cli::follow_sequence` as it was.
+- `recall --within` deferred: needs `Document` nodes (WP-09) and the runtime index.
+- Legacy rows without `seq_pos` still cost one `sequence_info` per surfaced row. Only
+  modern rows are read-free.
+
+**Opened:** none.
