@@ -16,12 +16,17 @@
 use mnemos_core::{MnemosError, Result};
 
 mod cas;
+mod download;
+mod find;
 mod mime;
 mod queries;
+mod queries_find;
 mod register;
 mod rows;
 
 pub use cas::{Cas, StoredFile};
+pub use download::{content_disposition, etag_for, etag_matches};
+pub use find::{FindHit, FindQuery};
 pub use register::{RegisterRequest, RegisterOutcome, ArtifactRegistry};
 
 /// Map any displayable query/client failure into `MnemosError::Storage`.

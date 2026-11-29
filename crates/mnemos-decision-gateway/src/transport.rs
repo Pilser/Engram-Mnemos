@@ -117,7 +117,7 @@ impl TcpTransport {
 
 #[async_trait]
 impl ProviderTransport for TcpTransport {
-    async fn post_json(&self, path: &str, body: &Value) -> Result<Value, TransportError> {
+    async fn post_json(&self, path: &str, body: &Value) -> std::result::Result<Value, TransportError> {
         let path = if path.starts_with('/') { path.to_string() } else { format!("/{path}") };
         let url = format!("{}{}", self.base_url, path);
         let mut request = self
@@ -181,7 +181,7 @@ impl UnixTransport {
 
 #[async_trait]
 impl ProviderTransport for UnixTransport {
-    async fn post_json(&self, path: &str, body: &Value) -> Result<Value, TransportError> {
+    async fn post_json(&self, path: &str, body: &Value) -> std::result::Result<Value, TransportError> {
         let stream = tokio::net::UnixStream::connect(&self.socket)
             .await
             .map_err(|err| {
@@ -290,7 +290,7 @@ pub fn transport_from_base_with_timeout(
         let transport = TcpTransport::new(base, headers, timeout)?;
         return Ok(Box::new(transport));
     }
-    Err(MnemosError::Config(format!(
+    Err(GatewayError::Config(format!(
         "unknown provider transport scheme in {base_url:?} (expected http, https, http+unix://, or unix:)"
     )))
 }

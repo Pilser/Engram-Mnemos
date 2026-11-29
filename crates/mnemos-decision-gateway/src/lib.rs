@@ -29,6 +29,9 @@ pub use transport::{
     host_from_base, instance_headers, transport_from_base, transport_from_base_with_timeout,
     ProviderHttpTransport, TcpTransport, UnixTransport,
 };
+// The trait itself lives in mnemos-core so providers can depend on a light
+// crate; re-exported here so a provider only needs this one import path.
+pub use mnemos_core::{ProviderTransport, TransportError};
 pub use types::{
     Answer, AnswerValue, CriteriaText, DecisionKind, DecisionProvider, DecisionRequest, Question,
 };

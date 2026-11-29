@@ -112,6 +112,13 @@ impl ArtifactRegistry {
         &self.cas
     }
 
+    /// Shared storage handle for read-only discovery queries (`find`, recall
+    /// payloads). Kept crate-private so write paths stay in this module.
+    #[must_use]
+    pub(crate) fn storage(&self) -> &Storage {
+        &self.storage
+    }
+
     /// Register one artifact.
     ///
     /// # Errors

@@ -54,7 +54,7 @@ impl ConsolidationPipeline {
     ///
     /// Returns [`MnemosError::Storage`] when any `HelixDB` query fails.
     pub async fn run_decay_scoped(&self, domain: Option<&str>) -> Result<ConsolidationReport> {
-        Ok(self.run_decay_scoped_report(domain).await?.totals)
+        self.run_decay_scoped_report(domain).await
     }
 
     /// Same sweep as [`Self::run_decay_scoped`]; the returned report carries
@@ -76,10 +76,11 @@ impl ConsolidationPipeline {
             .send()
             .await
             .map_err(|e| MnemosError::Storage(e.to_string()))?;
-        let engrams: Vec<EngramCandidate> = response_rows(&response, "engrams")
-            .into_iter()
-            .filter(|engram| domain_in_scope(engram.domain.as_deref(), domain))
-            .collect();
+        let engrams: Vec<EngramCandidate> =
+            response_rows::<EngramCandidate>(&response, "engrams")
+                .into_iter()
+                .filter(|engram| domain_in_scope(engram.domain.as_deref(), domain))
+                .collect();
         let now = chrono::Utc::now().timestamp() as f64;
 
         let mut report = ConsolidationReport::default();
