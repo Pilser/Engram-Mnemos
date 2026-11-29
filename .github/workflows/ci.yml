@@ -5,6 +5,27 @@ on:
     branches: [main, master]
   pull_request:
   workflow_dispatch:
+    inputs:
+      test_crate:
+        description: 'Crate to test (e.g. mnemos-artifacts). Empty = skip tests.'
+        required: false
+        default: ''
+        type: string
+      test_all:
+        description: 'Run cargo test across the whole workspace (slow).'
+        required: false
+        default: false
+        type: boolean
+      build_release:
+        description: 'Build + upload the release binary (slow).'
+        required: false
+        default: false
+        type: boolean
+      run_clippy:
+        description: 'Run clippy with -D warnings (lint gate).'
+        required: false
+        default: false
+        type: boolean
 
 # Cancel superseded runs on same branch
 concurrency:
@@ -46,25 +67,45 @@ jobs:
           # Don't thrash cache on every PR push
           save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' }}
 
-      # NOTE: check/clippy/test are intentionally disabled — we build only from
-      # CI. The release build below is the single gate; any compile error
-      # surfaces here. Re-enable when we want lint/test gating back.
-      # - name: cargo check
-      #   run: cargo check --workspace --all-targets
-      #
-      # - name: cargo clippy
-      #   run: cargo clippy --workspace --all-targets
-      #
-      # - name: cargo test
-      #   run: cargo test --workspace
+      # ── Gate 1: compile. Runs on every push and PR. ──────────────────────
+      # This is the primary gate. It is fast and catches the class of bug
+      # that compiles in one crate and breaks another.
+      - name: cargo check
+        run: cargo check --workspace --all-targets
 
-      # Release artifact on main/master (expensive — skip on PRs)
+      # ── Gate 2: tests. Manual only, one crate at a time. ─────────────────
+      # The workspace suite is too slow to gate every push. Dispatch the
+      # workflow with a crate name instead:
+      #   gh workflow run ci.yml -f test_crate=mnemos-ingestion
+      # Use test_all=true only when you genuinely need the whole suite.
+      #
+      # The crate name goes through `env` rather than inline `${{ }}` so an
+      # odd input cannot be interpreted by the shell.
+      - name: cargo test (one crate)
+        if: github.event_name == 'workflow_dispatch' && inputs.test_crate != ''
+        env:
+          TEST_CRATE: ${{ inputs.test_crate }}
+        run: cargo test -p "$TEST_CRATE" --lib
+
+      - name: cargo test (workspace, opt-in)
+        if: github.event_name == 'workflow_dispatch' && inputs.test_all
+        run: cargo test --workspace --lib
+
+      # ── Lint: opt-in while the workspace is brought up to standard. ──────
+      # Enable per-push once the tree is clean (plan/impl/15).
+      - name: cargo clippy
+        if: github.event_name == 'workflow_dispatch' && inputs.run_clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      # ── Gate 3: release binary. Manual + opt-in. ────────────────────────
+      # Disabled by default: it costs ~10 minutes and is rarely needed.
+      # Enable with: gh workflow run ci.yml -f build_release=true
       - name: cargo build (release)
-        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && inputs.build_release
         run: cargo build -p mnemos-app --release
 
       - name: Upload engram binary
-        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && inputs.build_release
         uses: actions/upload-artifact@v4
         with:
           name: engram-linux-x86_64

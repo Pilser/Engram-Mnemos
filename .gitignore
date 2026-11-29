@@ -27,6 +27,9 @@
 !PROJECT-PLAN.md
 !.env.example
 !README.md
+!AGENTS.md
+!.opencode/
+!.opencode/**
 !LICENSE
 
 # Still ignore common unwanted files even in tracked directories
@@ -42,3 +45,6 @@
 **/*.log
 **/*.tmp
 **/*.bak
+
+# Vendored reference clones (read-only, local research — never committed)
+__vendors/

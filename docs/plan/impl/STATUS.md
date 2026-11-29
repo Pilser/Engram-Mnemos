@@ -1,0 +1,94 @@
+# STATUS — live ledger
+
+Updated by the orchestrator after every WP handoff. **This is the only file that changes
+during the build.** The WP docs are static once written; their handoff notes record what
+actually landed.
+
+Legend: `todo` · `in flight` · `review` · `done` · `blocked`
+
+---
+
+## Wave A — foundations (serial)
+
+| WP | Slices | Status | Owner | Notes |
+|---|---|---|---|---|
+| WP-01 Core types | T-1 | **in flight** | worker / hy4-flash-free | dispatched 2026-11-30 |
+| WP-02 Config | T-2 | todo | — | after WP-01 review |
+| WP-03 Indexes | T-3 | todo | — | after WP-01 |
+
+**Wave A exit:** `cargo check` green, legacy fixture parses, `ping`-level behaviour
+unchanged, `ensure_indexes` creates all nine.
+
+---
+
+## Wave B — adapters (parallel)
+
+| WP | Slices | Status | Owner | Notes |
+|---|---|---|---|---|
+| WP-04 Order & feed | O-1, O-2 | todo | — | needs WP-03 for the `seq_ord` path choice |
+| WP-05 Graph mutation | G-1, G-2 | todo | — | needs WP-01 only; can start early |
+| WP-06 Artifacts | A-1..A-3 | todo | — | needs WP-03 (indexes) before `find` |
+| WP-07 Decision gateway | D-1, D-2 | todo | — | needs WP-02 only; unblocks WP-10/11 |
+
+---
+
+## Wave C — capability (parallel)
+
+| WP | Slices | Status | Owner | Notes |
+|---|---|---|---|---|
+| WP-09 Documents | O-3 | todo | — | needs WP-04; shares `mnemos-cli` |
+| WP-10 Domains | D-4, D-5 | todo | — | needs WP-07; shares `mnemos-cli` |
+| WP-11 Decision coverage | D-6..D-8 | todo | — | needs WP-10 + WP-07 |
+
+---
+
+## Wave D — interfaces (parallel)
+
+| WP | Slices | Status | Owner | Notes |
+|---|---|---|---|---|
+| WP-08 Provider transport | D-3 | todo | — | needs WP-07; independent of WP-12/13 |
+| WP-12 Surfaces | S-1, S-2 | todo | — | needs WP-04..WP-11 |
+| WP-13 Unix socket | S-3 | todo | — | needs WP-12 |
+
+---
+
+## Wave E — hardening (serial)
+
+| WP | Slices | Status | Owner | Notes |
+|---|---|---|---|---|
+| WP-14 Telemetry & status | S-4 | todo | — | needs WP-10..WP-13 |
+| WP-15 Testing & gates | S-5 | todo | — | last; turns invariants into CI |
+
+---
+
+## Known defects to fix (found while writing the plan)
+
+These were discovered reading the code, are not part of any WP's happy path, and each needs
+a `BUG-nnn` before it is fixed.
+
+| ID | Defect | Where | Owning WP |
+|---|---|---|---|
+| BUG-001 | `compress_engram` only sets `compression_level=1`; `episode_raw` is never rewritten. It reports compression that never happens. | `mnemos-consolidation/src/lib.rs:66-76` | WP-11 |
+| BUG-002 | `contradictions_linked` is hardcoded `0` on the non-aggressive path, regardless of what was found. | `mnemos-consolidation/src/lib.rs:133-136` | WP-11 |
+| BUG-003 | `recall`'s `type` and `since` params are accepted, documented, and ignored. | `mnemos-mcp-protocol/src/lib.rs:335-336` | WP-11 or WP-12 |
+| BUG-004 | Fan-out siblings are dropped: every caller takes `.first()` of the neighbour list. | `mnemos-retrieval/src/lib.rs:1494,1509,1525` | WP-04 (this is the fix) |
+| BUG-005 | Ingest writes unconditionally; no duplicate detection. Same fact stored N times is N nodes. | `mnemos-ingestion/src/lib.rs:231-246` | WP-11 (`memory.dedupe`) |
+
+BUG-004 and BUG-005 are fixed *by* their owning WP rather than as separate patches — they
+are the reason those WPs exist. The file is still opened so the link is explicit.
+
+---
+
+## How to update this file
+
+After a WP handoff:
+
+1. Set that WP's `Status` to `review` (or `done` once acceptance passes).
+2. Fill `Owner` with the agent/model that did it.
+3. Put the one-line outcome in `Notes` — not a summary, the *result*: "all 9 indexes
+   created; dim mismatch refuses to start".
+4. If the WP raised a CR or found a bug, add it to the table above.
+5. If a downstream WP is now unblocked, flip it from `blocked` to `todo`.
+
+Do not rewrite the WP docs during the build. Handoff notes go in the WP's own
+`## Handoff note` section, appended — never replacing the original plan.

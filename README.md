@@ -95,8 +95,9 @@ API**, and **three MCP surfaces** (for Claude Desktop, Cursor, opencode, …).
 
 ## Quick start
 
-**Get the binary.** Every push to `master` builds `engram` for
-`x86_64-unknown-linux-gnu` (via the `wild` linker):
+**Get the binary.** CI gates every push with `cargo check`; the release binary is built on
+demand. To produce one: **Actions → ci → Run workflow → `build_release` ✓** (or
+`gh workflow run ci.yml -f build_release=true`), then
 **Actions → ci → Artifacts → `engram-linux-x86_64`**. Or build it yourself:
 `cargo build -p mnemos-app --release` → `target/release/engram`.
 
@@ -391,9 +392,13 @@ Set `MNEMOS_TELEMETRY=0` to disable.
 
 - **Toolchain:** Rust `stable` (`rust-toolchain.toml`), workspace resolver 2.
 - **Linker:** `wild` via `.cargo/config.toml` (`clang` + `-fuse-ld=wild`).
-- **CI:** `.github/workflows/ci.yml` builds the release binary on every push to
-  `master` and uploads the `engram-linux-x86_64` artifact. (check/clippy/test are
-  currently commented out — the release build is the single gate.)
+- **CI:** `.github/workflows/ci.yml`. `cargo check --workspace --all-targets` gates every
+  push and PR. Tests and the release binary are **on-demand** (`workflow_dispatch`):
+  `test_crate=<name>` runs `cargo test -p <name> --lib`, `build_release` produces the
+  `engram-linux-x86_64` artifact. The workspace test suite is intentionally not a push gate
+  — it is too slow to be worth blocking on.
+- **Local builds:** not the source of truth. `cargo check` is fine while editing; do not run
+  `cargo build`/`test` locally (see [`AGENTS.md`](AGENTS.md)).
 - **HelixDB:** git dependency on [`helixdb/helix-db`](https://github.com/HelixDB/helix-db)
   (`branch = "main"`, `features = ["embedded"]`), because the published `3.0.0` crate
   lacks the embedded feature.
@@ -419,5 +424,11 @@ Set `MNEMOS_TELEMETRY=0` to disable.
 - [`engramapi.txt`](engramapi.txt) — complete HTTP API reference (every endpoint, fields, examples).
 - [`PROJECT-PLAN.md`](PROJECT-PLAN.md) — architecture and phase plan.
 - [`SEQUENTIAL-PLAN.md`](SEQUENTIAL-PLAN.md) — sequential-memory design.
+- [`docs/multi-domain-and-decision-architecture.md`](docs/multi-domain-and-decision-architecture.md) — domains + decision gateway (proposal).
+- [`docs/documents-artifacts-and-feed.md`](docs/documents-artifacts-and-feed.md) — ordering, file artifacts, ordered feed (proposal).
+- [`docs/interfaces-and-airgapped-containers.md`](docs/interfaces-and-airgapped-containers.md) — Unix socket, Docker, no-outbound deployments (proposal).
+- [`docs/plan/impl/`](docs/plan/impl/README.md) — implementation plan: 15 work packages, waves, live `STATUS.md`.
+- [`docs/plan/BUILD-ORDER.md`](docs/plan/BUILD-ORDER.md) — tracks, PR boundaries, stop conditions.
+- [`docs/plan/wrapper/`](docs/plan/wrapper/README.md) — wrapper vision (multi-container spawn + control plane).
 - [`docs/parallel-recall-risks.md`](docs/parallel-recall-risks.md) — concurrency notes.
 - [`.env.example`](.env.example) — every configuration knob.
