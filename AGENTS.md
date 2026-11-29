@@ -9,6 +9,13 @@ truth; local builds just waste time.
 
 `cargo check` is fine while editing for fast feedback.
 
+If `cargo check` fails with `linker clang not found`, this machine lacks the `clang` +
+`wild` that `.cargo/config.toml` pins. Override per-invocation; do not edit the config:
+
+```sh
+RUSTFLAGS="" CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=gcc cargo check -p <crate>
+```
+
 ## What CI runs
 
 `.github/workflows/ci.yml`:
