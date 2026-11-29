@@ -1,6 +1,8 @@
 //! Small numeric helpers shared across crates.
 
-use crate::EMBEDDING_DIM;
+use chrono::DateTime;
+
+use crate::types::EMBEDDING_DIM;
 
 /// Compute cosine similarity in f64 precision.
 #[must_use]

@@ -191,9 +191,9 @@ pub struct ResonanceResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub domain: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub artifacts: Vec<ArtifactRef>,
+    pub artifacts: Vec<crate::nodes::ArtifactRef>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub documents: Vec<DocumentRef>,
+    pub documents: Vec<crate::nodes::DocumentRef>,
 }
 
 /// Neutral reward factor (no learned effect).
