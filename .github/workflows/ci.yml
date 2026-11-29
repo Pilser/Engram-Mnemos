@@ -6,28 +6,23 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
-      test_crate:
-        description: 'Crate to test (e.g. mnemos-artifacts). Empty = skip tests.'
+      task:
+        description: 'Which cargo command to run. Only this one runs.'
+        required: true
+        default: check
+        type: choice
+        options:
+          - check
+          - test
+          - clippy
+          - release
+      crate:
+        description: 'Crate for task=check or task=test (e.g. mnemos-core). Required for test.'
         required: false
         default: ''
         type: string
-      test_all:
-        description: 'Run cargo test across the whole workspace (slow).'
-        required: false
-        default: false
-        type: boolean
-      build_release:
-        description: 'Build + upload the release binary (slow).'
-        required: false
-        default: false
-        type: boolean
-      run_clippy:
-        description: 'Run clippy with -D warnings (lint gate).'
-        required: false
-        default: false
-        type: boolean
 
-# Cancel superseded runs on same branch
+# Cancel superseded runs on the same ref.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -40,7 +35,7 @@ env:
 jobs:
   ci:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -52,14 +47,11 @@ jobs:
       - name: Install sccache
         uses: mozilla-actions/sccache-action@v0.0.9
 
-      # wild is the linker `.cargo/config.toml` pins (linker = "clang",
-      # rustflags = ["-C", "link-arg=-fuse-ld=wild"]). rustc hands
-      # `-fuse-ld=wild` to clang, which then looks for `ld.wild` on PATH —
-      # so both pieces must exist or the first build script fails to link.
+      # `.cargo/config.toml` pins linker=clang with -fuse-ld=wild. rustc hands
+      # `-fuse-ld=wild` to clang, which then looks for `ld.wild` on PATH, so
+      # both pieces must exist or the first build script fails to link.
       - name: Install wild linker
         env:
-          # Bump deliberately. A floating "latest" makes a green build
-          # unreproducible when upstream changes flag handling.
           WILD_VERSION: "0.11.0"
         run: |
           set -euo pipefail
@@ -77,9 +69,8 @@ jobs:
           wild --version
           command -v ld.wild
 
-          # Prove the exact mechanism the config relies on: clang invoked with
-          # -fuse-ld=wild, on a program that touches libc, that then runs.
-          # A bare `wild --version` would pass even if clang could not find it.
+          # Verify the mechanism the config relies on, not just that the binary
+          # exists: clang must resolve -fuse-ld=wild and produce a runnable exe.
           tmp="$(mktemp -d)"
           printf 'int main(void){return 0;}' > "$tmp/t.c"
           clang -fuse-ld=wild "$tmp/t.c" -o "$tmp/t"
@@ -89,50 +80,50 @@ jobs:
       - name: Cache Rust
         uses: Swatinem/rust-cache@v2
         with:
-          # Shared cache across branches — main/master warms, PRs restore
           shared-key: "ci"
-          # Don't thrash cache on every PR push
           save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' }}
 
-      # ── Gate 1: compile. Runs on every push and PR. ──────────────────────
-      # This is the primary gate. It is fast and catches the class of bug
-      # that compiles in one crate and breaks another.
-      - name: cargo check
+      # ── Push / PR: the one gate. Full workspace, all targets. ──────────────
+      - name: cargo check (workspace)
+        if: github.event_name != 'workflow_dispatch'
         run: cargo check --workspace --all-targets
 
-      # ── Gate 2: tests. Manual only, one crate at a time. ─────────────────
-      # The workspace suite is too slow to gate every push. Dispatch the
-      # workflow with a crate name instead:
-      #   gh workflow run ci.yml -f test_crate=mnemos-ingestion
-      # Use test_all=true only when you genuinely need the whole suite.
-      #
-      # The crate name goes through `env` rather than inline `${{ }}` so an
-      # odd input cannot be interpreted by the shell.
-      - name: cargo test (one crate)
-        if: github.event_name == 'workflow_dispatch' && inputs.test_crate != ''
+      # ── Dispatch: exactly one of the four, chosen by `task`. ──────────────
+      - name: cargo check (crate)
+        if: github.event_name == 'workflow_dispatch' && inputs.task == 'check'
         env:
-          TEST_CRATE: ${{ inputs.test_crate }}
-        run: cargo test -p "$TEST_CRATE" --lib
+          CRATE: ${{ inputs.crate }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CRATE" ]; then
+            echo "task=check with no crate — checking the workspace"
+            cargo check --workspace --all-targets
+          else
+            cargo check -p "$CRATE" --all-targets
+          fi
 
-      - name: cargo test (workspace, opt-in)
-        if: github.event_name == 'workflow_dispatch' && inputs.test_all
-        run: cargo test --workspace --lib
+      - name: cargo test (crate)
+        if: github.event_name == 'workflow_dispatch' && inputs.task == 'test'
+        env:
+          CRATE: ${{ inputs.crate }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CRATE" ]; then
+            echo "::error::task=test needs a crate. Pass -f crate=<name>."
+            exit 1
+          fi
+          cargo test -p "$CRATE" --lib
 
-      # ── Lint: opt-in while the workspace is brought up to standard. ──────
-      # Enable per-push once the tree is clean (plan/impl/15).
-      - name: cargo clippy
-        if: github.event_name == 'workflow_dispatch' && inputs.run_clippy
+      - name: cargo clippy (workspace)
+        if: github.event_name == 'workflow_dispatch' && inputs.task == 'clippy'
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      # ── Gate 3: release binary. Manual + opt-in. ────────────────────────
-      # Disabled by default: it costs ~10 minutes and is rarely needed.
-      # Enable with: gh workflow run ci.yml -f build_release=true
       - name: cargo build (release)
-        if: github.event_name == 'workflow_dispatch' && inputs.build_release
+        if: github.event_name == 'workflow_dispatch' && inputs.task == 'release'
         run: cargo build -p mnemos-app --release
 
       - name: Upload engram binary
-        if: github.event_name == 'workflow_dispatch' && inputs.build_release
+        if: github.event_name == 'workflow_dispatch' && inputs.task == 'release'
         uses: actions/upload-artifact@v4
         with:
           name: engram-linux-x86_64
