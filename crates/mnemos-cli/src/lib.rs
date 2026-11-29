@@ -19,11 +19,15 @@ use helix_db::dsl::prelude::*;
 use mnemos_consolidation::ConsolidationPipeline;
 use mnemos_contradiction::ContradictionDetector;
 use mnemos_core::{
-    ConsolidationReport, EngramId, EngramType, MemoryStats, MnemosError, ResonanceResult, Result,
+    ConsolidationReport, Domain, DomainPolicy, EngramId, EngramType, MemoryStats, MnemosError,
+    ResonanceResult, Result, DOMAIN_SHARED, DOMAIN_UNSORTED,
 };
-use mnemos_ingestion::IngestionPipeline;
+use mnemos_ingestion::{
+    classify_domain_route, domain_route_question, DomainRoute, IngestionPipeline,
+    DEFAULT_TAU_ROUTE_IN, DEFAULT_TAU_ROUTE_OUT,
+};
 use mnemos_mitosis::MitosisSplitter;
-use mnemos_retrieval::{RetrievalPipeline, SequenceInfo, SequenceWalk};
+use mnemos_retrieval::{RecallScope, RetrievalPipeline, SequenceInfo, SequenceWalk};
 use mnemos_storage::Storage;
 use tokio::sync::Mutex;
 
@@ -93,6 +97,29 @@ fn get_document_chunks(document_id: i64) {
         .returning(["chunks"])
 }
 
+/// Read a Document's scalar properties for `document info`.
+#[query]
+fn get_document_props(document_id: i64) {
+    let _ = &document_id;
+    read_batch()
+        .var_as(
+            "document",
+            g().n(NodeRef::param("document_id")).value_map(Some(vec![
+                "$id",
+                "title",
+                "description",
+                "domain",
+                "source_artifact",
+                "chunk_count",
+                "next_ord",
+                "tail_id",
+                "created_at",
+                "updated_at",
+            ])),
+        )
+        .returning(["document"])
+}
+
 /// One chunk of a document, in reading order.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct FeedChunk {
@@ -103,6 +130,34 @@ pub struct FeedChunk {
     pub chunk_ord: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seq_pos: Option<i64>,
+}
+
+/// One quarantined engram for `engram domain review`.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DomainReview {
+    pub engram_id: EngramId,
+    /// No router answer was persisted when the gateway was unavailable; the
+    /// string is present so a future routed store can fill it without a
+    /// schema change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub best_guess: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f64>,
+    pub preview: String,
+}
+
+/// `engram document info` view, including the crash-resume fields.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DocumentInfo {
+    pub document_id: u64,
+    pub title: String,
+    pub chunk_count: i64,
+    /// Reconciled append position: never stale after a lost tail write.
+    pub next_ord: i64,
+    pub tail_id: Option<u64>,
+    pub domain: String,
+    /// Missing `chunk_ord` values in `0..next_ord`.
+    pub ord_gaps: Vec<i64>,
 }
 
 // ---------------------------------------------------------------------------
@@ -370,6 +425,198 @@ fn get_domain_id(name: String) {
                 .id(),
         )
         .returning(["domain"])
+}
+
+// ---------------------------------------------------------------------------
+// Domain CRUD (WP-10). New mechanical queries only; existing graph mutations
+// above are untouched.
+// ---------------------------------------------------------------------------
+
+/// Create one `Domain` node. `parent` is `""` for a top-level domain.
+#[query]
+fn create_domain(name: String, description: String, parent: String, quarantine: bool, created_at: String) {
+    let _ = (&name, &parent, &quarantine);
+    write_batch()
+        .var_as(
+            "domain",
+            g().add_n(
+                "Domain",
+                vec![
+                    ("name", name),
+                    ("description", description),
+                    ("parent", parent),
+                    ("quarantine", quarantine),
+                    ("created_at", created_at),
+                ],
+            ),
+        )
+        .returning(["domain"])
+}
+
+/// Resolve a domain slug to its full node.
+#[query]
+fn get_domain_by_name(name: String) {
+    let _ = &name;
+    read_batch()
+        .var_as(
+            "domain",
+            g().n_with_label_where("Domain", Predicate::eq("name", name))
+                .limit(1_i64)
+                .value_map(Some(vec![
+                    "$id",
+                    "name",
+                    "description",
+                    "parent",
+                    "quarantine",
+                    "created_at",
+                ])),
+        )
+        .returning(["domain"])
+}
+
+/// Every registered domain (the CLI filters `--quarantined` locally).
+#[query]
+fn list_domains() {
+    read_batch()
+        .var_as(
+            "domains",
+            g().n_with_label("Domain").value_map(Some(vec![
+                "$id",
+                "name",
+                "description",
+                "parent",
+                "quarantine",
+                "created_at",
+            ])),
+        )
+        .returning(["domains"])
+}
+
+/// Quarantine a registered domain (excluded from default recall/find).
+#[query]
+fn set_domain_quarantine(name: String, quarantine: bool) {
+    let _ = (&name, &quarantine);
+    write_batch()
+        .var_as(
+            "domain",
+            g().n_with_label_where("Domain", Predicate::eq("name", name))
+                .set_property("quarantine", quarantine),
+        )
+        .returning(["domain"])
+}
+
+/// Read one `DomainPolicy` (thresholds + counters).
+#[query]
+fn get_domain_policy(domain: String) {
+    let _ = &domain;
+    read_batch()
+        .var_as(
+            "policy",
+            g().n_with_label_where("DomainPolicy", Predicate::eq("domain", domain))
+                .limit(1_i64)
+                .value_map(Some(vec![
+                    "$id",
+                    "domain",
+                    "tau_relevance",
+                    "tau_abstain",
+                    "tau_route_in",
+                    "tau_route_out",
+                    "sample_count",
+                    "rewarded",
+                    "unrewarded",
+                    "updated_at",
+                ])),
+        )
+        .returning(["policy"])
+}
+
+/// Store a new `DomainPolicy` with counters at zero.
+#[query]
+fn create_domain_policy(
+    domain: String,
+    tau_relevance: f64,
+    tau_abstain: f64,
+    tau_route_in: f64,
+    tau_route_out: f64,
+    updated_at: String,
+) {
+    let _ = (&domain, &tau_relevance, &tau_abstain, &tau_route_in, &tau_route_out);
+    write_batch()
+        .var_as(
+            "policy",
+            g().add_n(
+                "DomainPolicy",
+                vec![
+                    ("domain", domain),
+                    ("tau_relevance", tau_relevance),
+                    ("tau_abstain", tau_abstain),
+                    ("tau_route_in", tau_route_in),
+                    ("tau_route_out", tau_route_out),
+                    ("sample_count", Expr::val(0_i64)),
+                    ("rewarded", Expr::val(0_i64)),
+                    ("unrewarded", Expr::val(0_i64)),
+                    ("updated_at", updated_at),
+                ],
+            ),
+        )
+        .returning(["policy"])
+}
+
+/// Update a stored policy's routing thresholds.
+#[query]
+fn set_domain_policy_routes(domain: String, tau_route_in: f64, tau_route_out: f64, updated_at: String) {
+    let _ = (&domain, &tau_route_in, &tau_route_out);
+    write_batch()
+        .var_as(
+            "policy",
+            g().n_with_label_where("DomainPolicy", Predicate::eq("domain", domain))
+                .set_property("tau_route_in", tau_route_in)
+                .set_property("tau_route_out", tau_route_out)
+                .set_property("updated_at", updated_at),
+        )
+        .returning(["policy"])
+}
+
+/// Engrams in the quarantine bucket, for `domain review`.
+#[query]
+fn list_unsorted_engrams(limit: i64) {
+    let _ = &limit;
+    read_batch()
+        .var_as(
+            "engrams",
+            g().n_with_label_where("Engram", Predicate::eq("domain", DOMAIN_UNSORTED))
+                .limit(limit)
+                .value_map(Some(vec!["$id", "episode_raw", "domain"])),
+        )
+        .returning(["engrams"])
+}
+
+/// Move an engram AND all incident edges into a new domain in one write
+/// batch. A node in the target domain with edges still tagged `unsorted`
+/// recreates the leakage this work order removes, so node + outgoing edges +
+/// incoming edges are rewritten together.
+#[query]
+fn promote_engram_domain(engram_id: i64, domain: String) {
+    let _ = (&engram_id, &domain);
+    write_batch()
+        .var_as(
+            "node",
+            g().n(NodeRef::param("engram_id"))
+                .set_property("domain", domain.clone()),
+        )
+        .var_as(
+            "out_edges",
+            g().n(NodeRef::param("engram_id"))
+                .out_e(None::<String>)
+                .set_property("domain", domain.clone()),
+        )
+        .var_as(
+            "in_edges",
+            g().n(NodeRef::param("engram_id"))
+                .in_e(None::<String>)
+                .set_property("domain", domain),
+        )
+        .returning(["node", "out_edges", "in_edges"])
 }
 
 /// Drop one edge by its own id — the only way to distinguish two `AttachedTo`
@@ -787,6 +1034,201 @@ impl Cli {
         self
     }
 
+    /// Register a domain. `parent` is the optional slug of a parent domain.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MnemosError::Storage`] on query/transport failure and
+    /// [`MnemosError::Internal`] when the slug is already registered — a
+    /// silent second node would split the domain's policy and quarantine flag.
+    pub async fn domain_add(
+        &self,
+        name: &str,
+        description: &str,
+        parent: Option<&str>,
+    ) -> Result<u64> {
+        let response = self
+            .send(get_domain_by_name(name.to_string()).map_err(storage_error)?)
+            .await?;
+        if parse_domain(&response).is_some() {
+            return Err(MnemosError::Internal(format!(
+                "domain already registered: {name}"
+            )));
+        }
+        let request = create_domain(
+            name.to_string(),
+            description.to_string(),
+            parent.unwrap_or_default().to_string(),
+            false,
+            rfc3339_now(),
+        )
+        .map_err(storage_error)?;
+        parse_node_id(&self.send(request).await?)
+    }
+
+    /// List registered domains, optionally only quarantined ones.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MnemosError::Storage`] on query/transport failure.
+    pub async fn domain_list(&self, quarantined_only: bool) -> Result<Vec<Domain>> {
+        let response = self.send(list_domains().map_err(storage_error)?).await?;
+        Ok(parse_domains(&response)
+            .into_iter()
+            .filter(|domain| !quarantined_only || domain.quarantine)
+            .collect())
+    }
+
+    /// Flip a domain's quarantine flag.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MnemosError::Storage`] on query/transport failure.
+    pub async fn domain_set_quarantine(&self, name: &str, quarantine: bool) -> Result<()> {
+        let request = set_domain_quarantine(name.to_string(), quarantine).map_err(storage_error)?;
+        let _ = self.send(request).await?;
+        Ok(())
+    }
+
+    /// Read a domain's policy, or the documented defaults when it is absent.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MnemosError::Storage`] on query/transport failure.
+    pub async fn domain_policy(&self, domain: &str) -> Result<DomainPolicy> {
+        let response = self
+            .send(get_domain_policy(domain.to_string()).map_err(storage_error)?)
+            .await?;
+        Ok(policy_or_default(parse_domain_policy(&response), domain))
+    }
+
+    /// Store (or update) a domain's routing thresholds.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MnemosError::Storage`] on query/transport failure.
+    pub async fn domain_set_policy(
+        &self,
+        domain: &str,
+        tau_route_in: f64,
+        tau_route_out: f64,
+    ) -> Result<()> {
+        if self.domain_policy(domain).await?.id.is_some() {
+            let request = set_domain_policy_routes(
+                domain.to_string(),
+                tau_route_in,
+                tau_route_out,
+                rfc3339_now(),
+            )
+            .map_err(storage_error)?;
+            let _ = self.send(request).await?;
+        } else {
+            let policy = self.domain_policy(domain).await?;
+            let request = create_domain_policy(
+                domain.to_string(),
+                policy.tau_relevance,
+                policy.tau_abstain,
+                tau_route_in,
+                tau_route_out,
+                rfc3339_now(),
+            )
+            .map_err(storage_error)?;
+            let _ = self.send(request).await?;
+        }
+        Ok(())
+    }
+
+    /// Quarantined engrams awaiting review (`engram domain review`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MnemosError::Storage`] on query/transport failure.
+    pub async fn domain_review(&self, limit: usize) -> Result<Vec<DomainReview>> {
+        let fetch = i64::try_from(limit).unwrap_or(i64::MAX).max(0);
+        let response = self.send(list_unsorted_engrams(fetch).map_err(storage_error)?).await?;
+        Ok(parse_domain_reviews(&response))
+    }
+
+    /// Promote one engram and every incident edge into `to` in one write
+    /// batch, then record its `InDomain` edge. Promotion never merges with an
+    /// existing concept or domain.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MnemosError::Storage`] on query/transport failure or id
+    /// overflow, [`MnemosError::Internal`] if the target is not registered.
+    pub async fn domain_promote(&self, engram_id: u64, to: &str) -> Result<()> {
+        let registered = self
+            .send(get_domain_by_name(to.to_string()).map_err(storage_error)?)
+            .await?;
+        let domain_id = parse_domain(&registered)
+            .and_then(|d| d.id)
+            .ok_or_else(|| MnemosError::Internal(format!("domain not registered: {to}")))?;
+        let node = to_i64(engram_id, "engram id")?;
+        let request = promote_engram_domain(node, to.to_string()).map_err(storage_error)?;
+        let _ = self.send(request).await?;
+        let domain_node = i64::try_from(domain_id)
+            .map_err(|_| MnemosError::Storage(format!("domain id overflow: {domain_id}")))?;
+        let request = link_in_domain(node, domain_node).map_err(storage_error)?;
+        let _ = self.send(request).await?;
+        mnemos_telemetry::global().record(
+            "mnemos-cli",
+            "domain.promote",
+            true,
+            &format!("engram_id={engram_id} to={to}"),
+        );
+        Ok(())
+    }
+
+    /// Ingest with an explicit `--domain`, or degrade to `unsorted` when no
+    /// route was supplied. A `domain_route` question is built from the
+    /// registered domains; this crate has no decision-gateway dependency yet,
+    /// so no answer can reach it and routing is degraded by default (never a
+    /// guessed merge into an existing domain, never a failed ingest).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MnemosError`] when a provider fails or a `HelixDB` write fails.
+    pub async fn ingest_with_domain(
+        &self,
+        text: &str,
+        domain: Option<&str>,
+    ) -> Result<EngramId> {
+        let resolved = match domain {
+            Some(slug) => Some(slug.to_string()),
+            None => {
+                let registered = self.domain_list(false).await.unwrap_or_default();
+                let _question_available = domain_route_question(&registered).is_some();
+                // No gateway wired: `None` is the documented degraded answer.
+                let answer: Option<(&str, f64)> = None;
+                let policy = match answer {
+                    Some((slug, _)) => self.domain_policy(slug).await.ok(),
+                    None => None,
+                };
+                let route: DomainRoute = classify_domain_route(answer, policy.as_ref());
+                if route.degraded {
+                    mnemos_telemetry::global().record(
+                        "mnemos-cli",
+                        "domain.route_degraded",
+                        false,
+                        "no gateway answer; routing to unsorted",
+                    );
+                } else if route.review {
+                    mnemos_telemetry::global().record(
+                        "mnemos-cli",
+                        "domain.route_review",
+                        true,
+                        &format!("domain={} confidence={}", route.domain, route.confidence),
+                    );
+                }
+                Some(route.domain)
+            }
+        };
+        self.ingestion
+            .ingest_with_domain(text, EngramType::Episodic, resolved)
+            .await
+    }
+
     /// Ingest one episodic memory.
     ///
     /// # Errors
@@ -889,6 +1331,99 @@ impl Cli {
             })
             .take(limit)
             .collect())
+    }
+
+    /// Create an empty Document and return its node id.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MnemosError::Storage`] on id overflow or a failed write.
+    pub async fn document_create(
+        &self,
+        title: &str,
+        description: &str,
+        domain: &str,
+        source_artifact: Option<u64>,
+    ) -> Result<u64> {
+        self.ingestion
+            .create_document(title, description, domain, source_artifact)
+            .await
+    }
+
+    /// Document info with a reconciled `next_ord` and explicit `ord_gaps`.
+    ///
+    /// When the linked chunk list is longer than the maintained `chunk_count`,
+    /// the tail write was lost (crash between chunk and tail); the list wins
+    /// so a resumed agent never appends onto an existing ord.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MnemosError::NotFound`] when the document does not exist and
+    /// [`MnemosError::Storage`] on id overflow or query failure.
+    pub async fn document_info(&self, document_id: u64) -> Result<DocumentInfo> {
+        let id = to_i64(document_id, "document id")?;
+        let request = get_document_props(id).map_err(storage_error)?;
+        let response = self.send(request).await?;
+        let props = parse_document_props(&response).ok_or_else(|| {
+            MnemosError::NotFound(format!("document {document_id} not found"))
+        })?;
+
+        let max_chunks = mnemos_core::DocumentsConfig::from_env().max_chunks.max(0);
+        let limit = usize::try_from(max_chunks).unwrap_or(usize::MAX);
+        let request = get_document_chunks(id).map_err(storage_error)?;
+        let response = self.send(request).await?;
+        let chunk_ords: Vec<i64> = parse_feed_chunks(&response)
+            .into_iter()
+            .take(limit)
+            .map(|chunk| chunk.chunk_ord)
+            .collect();
+
+        let next_ord = reconcile_next_ord(props.chunk_count, props.next_ord, &chunk_ords);
+        Ok(DocumentInfo {
+            document_id,
+            title: props.title,
+            chunk_count: props.chunk_count,
+            next_ord,
+            tail_id: props.tail_id,
+            domain: props.domain,
+            ord_gaps: ord_gaps(&chunk_ords, next_ord),
+        })
+    }
+
+    /// Forget a Document through the shared WP-05 mutation path.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MnemosError::Storage`] on query or transport failure.
+    pub async fn document_forget(&self, document_id: u64, hard: bool) -> Result<ForgetOutcome> {
+        self.forget(
+            ForgetTarget::Document(document_id),
+            ForgetOptions {
+                hard,
+                delete_bytes: false,
+                force: false,
+            },
+        )
+        .await
+    }
+
+    /// Append one chunk to a document, returning `(engram_id, chunk_ord)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MnemosError::NotFound`] when the document does not exist,
+    /// [`MnemosError::Internal`] at the configured chunk cap, and
+    /// [`MnemosError::Storage`] on ML or storage failure.
+    pub async fn ingest_chunk(
+        &self,
+        text: &str,
+        document_id: u64,
+        at: Option<i64>,
+        attach: &[(u64, String)],
+    ) -> Result<(EngramId, i64)> {
+        self.ingestion
+            .ingest_chunk(text, EngramType::Episodic, None, document_id, at, attach)
+            .await
     }
 
     /// Send one already-built query and return its raw JSON response.
@@ -1350,15 +1885,58 @@ impl Cli {
     /// Returns [`MnemosError`] when embedding, query building, the vector
     /// search, or candidate decoding fails.
     pub async fn recall(&self, query: &str, limit: usize) -> Result<Vec<ResonanceResult>> {
+        self.recall_scoped(query, limit, &RecallScope::default()).await
+    }
+
+    /// Domain-scoped recall, used by `--domain` / `--cross-domain`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MnemosError`] when embedding, the vector search, or candidate
+    /// decoding fails.
+    pub async fn recall_scoped(
+        &self,
+        query: &str,
+        limit: usize,
+        scope: &RecallScope,
+    ) -> Result<Vec<ResonanceResult>> {
         if Self::wave_enabled() {
             self.retrieval
                 .lock()
                 .await
-                .recall_stimulated(query, limit)
+                .recall_stimulated_scoped(query, limit, scope)
                 .await
         } else {
-            self.retrieval.lock().await.recall(query, limit).await
+            self.retrieval
+                .lock()
+                .await
+                .recall_scoped(query, limit, scope)
+                .await
         }
+    }
+
+    /// Convenience for the CLI `--domain d1,d2 [--cross-domain]` flags.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MnemosError`] on recall failure.
+    pub async fn recall_with_domains(
+        &self,
+        query: &str,
+        limit: usize,
+        domains: Vec<String>,
+        cross_domain: bool,
+    ) -> Result<Vec<ResonanceResult>> {
+        self.recall_scoped(
+            query,
+            limit,
+            &RecallScope {
+                domains,
+                cross_domain,
+                include_shared: true,
+            },
+        )
+        .await
     }
 
     /// Protocol `recall`: oversampled recall formatted as memory snippets.
@@ -1941,6 +2519,169 @@ fn parse_feed_chunks(response: &serde_json::Value) -> Vec<FeedChunk> {
     chunks
 }
 
+/// HelixDB projects node ids as `$id`; the core types call the same field
+/// `id`. Copy it across before deserializing a typed row.
+fn projected_row(row: &serde_json::Value) -> serde_json::Value {
+    let mut row = row.clone();
+    if let Some(id) = row.get("$id").cloned() {
+        if let Some(map) = row.as_object_mut() {
+            map.insert("id".to_string(), id);
+        }
+    }
+    row
+}
+
+/// Rows projected by a domain query (a single object counts as one row).
+fn response_rows(response: &serde_json::Value, key: &str) -> Vec<serde_json::Value> {
+    match response.get(key) {
+        Some(serde_json::Value::Array(items)) => items.clone(),
+        Some(item) if item.is_object() => vec![item.clone()],
+        _ => Vec::new(),
+    }
+}
+
+fn parse_domains(response: &serde_json::Value) -> Vec<Domain> {
+    response_rows(response, "domains")
+        .iter()
+        .filter_map(|row| serde_json::from_value::<Domain>(projected_row(row)).ok())
+        .collect()
+}
+
+fn parse_domain(response: &serde_json::Value) -> Option<Domain> {
+    let row = response.get("domain")?;
+    let row = match row {
+        serde_json::Value::Array(items) => items.first()?.clone(),
+        other => other.clone(),
+    };
+    serde_json::from_value::<Domain>(projected_row(&row)).ok()
+}
+
+fn parse_domain_policy(response: &serde_json::Value) -> Option<DomainPolicy> {
+    let row = response.get("policy")?;
+    let row = match row {
+        serde_json::Value::Array(items) => items.first()?.clone(),
+        other => other.clone(),
+    };
+    serde_json::from_value::<DomainPolicy>(projected_row(&row)).ok()
+}
+
+fn parse_domain_reviews(response: &serde_json::Value) -> Vec<DomainReview> {
+    let preview_len = 80;
+    response_rows(response, "engrams")
+        .iter()
+        .filter_map(|row| {
+            let id = row
+                .get("$id")
+                .or_else(|| row.get("id"))
+                .and_then(json_id)?;
+            let raw = row
+                .get("episode_raw")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            Some(DomainReview {
+                engram_id: id,
+                best_guess: row
+                    .get("domain")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string),
+                confidence: None,
+                preview: raw.chars().take(preview_len).collect(),
+            })
+        })
+        .collect()
+}
+
+/// A stored policy, or the documented defaults when none exists yet.
+fn policy_or_default(policy: Option<DomainPolicy>, domain: &str) -> DomainPolicy {
+    policy.unwrap_or_else(|| DomainPolicy {
+        id: None,
+        domain: domain.to_string(),
+        tau_relevance: 0.7,
+        tau_abstain: 0.3,
+        tau_route_in: DEFAULT_TAU_ROUTE_IN,
+        tau_route_out: DEFAULT_TAU_ROUTE_OUT,
+        sample_count: 0,
+        rewarded: 0,
+        unrewarded: 0,
+        updated_at: rfc3339_now(),
+    })
+}
+
+/// Missing `chunk_ord` values in `0..next_ord`, in ascending order.
+fn ord_gaps(chunk_ords: &[i64], next_ord: i64) -> Vec<i64> {
+    if next_ord <= 0 {
+        return Vec::new();
+    }
+    (0..next_ord).filter(|ord| !chunk_ords.contains(ord)).collect()
+}
+
+/// Crash-resume reconciliation: when the linked chunk list is longer than the
+/// maintained `chunk_count`, the tail write was lost — trust the list and
+/// advance past its highest ord. Otherwise the maintained counter wins.
+fn reconcile_next_ord(chunk_count: i64, next_ord: i64, chunk_ords: &[i64]) -> i64 {
+    let observed = i64::try_from(chunk_ords.len()).unwrap_or(i64::MAX);
+    if observed <= chunk_count {
+        return next_ord;
+    }
+    chunk_ords
+        .iter()
+        .copied()
+        .max()
+        .map_or(next_ord, |ord| ord.saturating_add(1))
+        .max(next_ord)
+}
+
+/// Scalar columns read for `document info`.
+#[derive(Debug, Clone)]
+struct DocumentProps {
+    title: String,
+    chunk_count: i64,
+    next_ord: i64,
+    tail_id: Option<u64>,
+    domain: String,
+}
+
+/// Parse one `get_document_props` response; `None` means no such document.
+fn parse_document_props(response: &serde_json::Value) -> Option<DocumentProps> {
+    let row = match response.get("document") {
+        Some(serde_json::Value::Array(items)) => items.first()?,
+        Some(row) if row.is_object() => row,
+        _ => return None,
+    };
+    let text = |key: &str| {
+        row.get(key)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+    let number = |key: &str| {
+        row.get(key)
+            .and_then(|value| {
+                value
+                    .as_i64()
+                    .or_else(|| value.as_u64().and_then(|n| i64::try_from(n).ok()))
+            })
+            .unwrap_or(0)
+    };
+    let tail_id = row
+        .get("tail_id")
+        .and_then(serde_json::Value::as_i64)
+        .filter(|id| *id >= 0)
+        .and_then(|id| u64::try_from(id).ok());
+    let domain = text("domain");
+    Some(DocumentProps {
+        title: text("title"),
+        chunk_count: number("chunk_count"),
+        next_ord: number("next_ord"),
+        tail_id,
+        domain: if domain.is_empty() {
+            mnemos_core::shared_domain()
+        } else {
+            domain
+        },
+    })
+}
+
 #[derive(Debug, Clone, serde::Deserialize)]
 struct ConceptCandidate {
     #[serde(rename = "$id")]
@@ -2390,6 +3131,53 @@ mod tests {
         assert_eq!(chunks[0].seq_pos, Some(0));
         assert_eq!(chunks[1].engram_id, 3);
         assert_eq!(chunks[1].chunk_ord, 2);
+    }
+
+    #[test]
+    fn ord_gaps_finds_holes_but_not_beyond_next_ord() {
+        assert_eq!(ord_gaps(&[0, 1, 3], 4), vec![2]);
+        assert!(ord_gaps(&[0, 1, 2], 3).is_empty());
+        assert!(ord_gaps(&[], 0).is_empty());
+        // An ord at or past next_ord is not a "gap" inside 0..next_ord.
+        assert_eq!(ord_gaps(&[0, 5], 2), vec![1]);
+    }
+
+    #[test]
+    fn next_ord_reconciles_when_list_outgrows_counter() {
+        // Stale counter after a lost tail write: trust the three linked rows.
+        assert_eq!(reconcile_next_ord(2, 2, &[0, 1, 2]), 3);
+        // A gap still advances past the highest observed ord.
+        assert_eq!(reconcile_next_ord(2, 2, &[0, 1, 3]), 4);
+        // Healthy counter: keep the maintained value.
+        assert_eq!(reconcile_next_ord(3, 3, &[0, 1, 2]), 3);
+    }
+
+    #[test]
+    fn document_info_query_builds_and_props_parse() {
+        let request = get_document_props(41).expect("props query builds");
+        assert_eq!(request.query_name(), Some("get_document_props"));
+        assert!(matches!(
+            request.request_type(),
+            helix_db::QueryRequestType::Read
+        ));
+
+        let response = json!({"document": [{
+            "$id": 41,
+            "title": "Paper",
+            "domain": "ml",
+            "source_artifact": -1,
+            "chunk_count": 2,
+            "next_ord": 2,
+            "tail_id": -1,
+            "created_at": "t0",
+            "updated_at": "t1"
+        }]});
+        let props = parse_document_props(&response).expect("props parse");
+        assert_eq!(props.title, "Paper");
+        assert_eq!(props.domain, "ml");
+        assert_eq!(props.chunk_count, 2);
+        assert_eq!(props.tail_id, None);
+        assert!(parse_document_props(&json!({"document": []})).is_none());
     }
 
     #[tokio::test]

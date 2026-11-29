@@ -22,10 +22,14 @@
 use chrono::Utc;
 use helix_db::dsl::prelude::*;
 use mnemos_contradiction::ContradictionDetector;
-use mnemos_core::{EngramId, EngramType, ExtractedConcept, MnemosError};
+use mnemos_core::{
+    Document, DocumentsConfig, Domain, DomainPolicy, EngramId, EngramType, ExtractedConcept,
+    MnemosError, DOMAIN_SHARED, DOMAIN_UNSORTED,
+};
 use mnemos_embedding_trait::EmbeddingProvider;
 use mnemos_ml_trait::{ConceptExtractor, EmotionalTagger, ImportanceScorer};
 use mnemos_storage::Storage;
+use std::collections::BTreeMap;
 
 /// Default Ebbinghaus decay rate for freshly ingested engrams.
 pub const DEFAULT_DECAY_RATE: f64 = 0.05;
@@ -39,6 +43,120 @@ pub const INITIAL_ACTIVATION_COUNT: i64 = 0;
 /// Sentinel for an absent order/membership property (`-1`, never `0`: node id
 /// `0` and `chunk_ord 0` are both real values).
 pub const SEQ_ABSENT: i64 = -1;
+
+/// Routing thresholds used when no `DomainPolicy` is stored yet.
+pub const DEFAULT_TAU_ROUTE_IN: f64 = 0.7;
+pub const DEFAULT_TAU_ROUTE_OUT: f64 = 0.3;
+
+/// Wire-agnostic shape of the `domain_route` choice question. It mirrors
+/// `mnemos_decision_gateway::Question::Choice` without depending on that crate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DomainRouteQuestion {
+    pub name: String,
+    pub instructions: String,
+    /// slug → description, handed to the router as choice criteria.
+    pub options: BTreeMap<String, String>,
+}
+
+/// Build the `domain_route` question from registered non-quarantined domains
+/// plus the reserved `shared` domain. `unsorted` is never a router option: it
+/// is the quarantine bucket for everything uncertain.
+///
+/// `None` means there is nothing to route to (no registered domains), which
+/// the caller must degrade to `unsorted` without calling a gateway.
+#[must_use]
+pub fn domain_route_question(domains: &[Domain]) -> Option<DomainRouteQuestion> {
+    let mut options = BTreeMap::new();
+    for domain in domains {
+        if domain.quarantine || domain.name == DOMAIN_UNSORTED || domain.name == DOMAIN_SHARED {
+            continue;
+        }
+        options.insert(domain.name.clone(), domain.description.clone());
+    }
+    if options.is_empty() {
+        return None;
+    }
+    options.insert(
+        DOMAIN_SHARED.to_string(),
+        "genuinely cross-domain content".to_string(),
+    );
+    Some(DomainRouteQuestion {
+        name: "domain_route".to_string(),
+        instructions: "Which domain does `text` belong to?".to_string(),
+        options,
+    })
+}
+
+/// Resolved routing destination. `degraded` means no usable answer reached the
+/// caller; `review` means the answer sat in the threshold band and should be
+/// surfaced to a human. `confidence` is kept for telemetry/review output — the
+/// current `Engram` schema has no field for it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DomainRoute {
+    pub domain: String,
+    pub confidence: f64,
+    pub review: bool,
+    pub degraded: bool,
+}
+
+impl DomainRoute {
+    /// The documented degraded default: quarantine, never a guessed domain.
+    #[must_use]
+    pub fn degraded() -> Self {
+        Self {
+            domain: DOMAIN_UNSORTED.to_string(),
+            confidence: 0.0,
+            review: false,
+            degraded: true,
+        }
+    }
+}
+
+/// Threshold banding for one router answer. Pure: no gateway, no env, no I/O.
+///
+/// `answer` is `(slug, confidence)` where confidence is in `[0, 1]`.
+#[must_use]
+pub fn classify_domain_route(
+    answer: Option<(&str, f64)>,
+    policy: Option<&DomainPolicy>,
+) -> DomainRoute {
+    let Some((slug, confidence)) = answer else {
+        return DomainRoute::degraded();
+    };
+    let (tau_in, tau_out) = policy.map_or(
+        (DEFAULT_TAU_ROUTE_IN, DEFAULT_TAU_ROUTE_OUT),
+        |p| (p.tau_route_in, p.tau_route_out),
+    );
+    let weight = if confidence.is_finite() {
+        confidence.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if confidence >= tau_in {
+        DomainRoute {
+            domain: slug.to_string(),
+            confidence: weight,
+            review: false,
+            degraded: false,
+        }
+    } else if confidence >= tau_out {
+        // Assign the best guess, but flag it for review.
+        DomainRoute {
+            domain: slug.to_string(),
+            confidence: weight,
+            review: true,
+            degraded: false,
+        }
+    } else {
+        DomainRoute::degraded()
+    }
+}
+
+/// Alias for [`classify_domain_route`] used by callers with no policy yet.
+#[must_use]
+pub fn resolve_domain_route(answer: Option<(&str, f64)>) -> DomainRoute {
+    classify_domain_route(answer, None)
+}
 
 /// Order/membership fields resolved before the node write.
 #[derive(Debug, Clone, Default)]
@@ -154,11 +272,13 @@ impl IngestionPipeline {
     /// the embedding vec directly on the node, RFC 3339 timestamp,
     /// `activation_count` 0, `contradiction_flag` false, `decay_rate`
     /// [`DEFAULT_DECAY_RATE`]) → parse `$id` → extract concepts → per
-    /// concept: `get_concept_by_name` (reuse on name match) else
-    /// `create_concept` → `Recalls` edge + `AbstractsTo` edge →
-    /// `source_count + 1` → best-effort contradiction scan.
+    /// concept: `get_concept_by_domain_and_name` (reuse only on a match in the
+    /// SAME domain) else `create_concept` → `Recalls` edge + `AbstractsTo`
+    /// edge → `source_count + 1` → best-effort contradiction scan.
     ///
-    /// Equivalent to `ingest_with_importance(text, engram_type, None)`.
+    /// With no explicit domain the memory lands in `unsorted` (the documented
+    /// degraded default); routing is assigned by the caller when a gateway is
+    /// wired. Equivalent to `ingest_with_domain(text, engram_type, None)`.
     ///
     /// # Errors
     ///
@@ -169,7 +289,59 @@ impl IngestionPipeline {
         text: &str,
         engram_type: EngramType,
     ) -> mnemos_core::Result<EngramId> {
-        self.ingest_with_importance(text, engram_type, None).await
+        self.ingest_with_domain(text, engram_type, None).await
+    }
+
+    /// Ingest one memory into an explicitly resolved domain.
+    ///
+    /// `Some(slug)` is used verbatim (never merged into another domain).
+    /// `None` degrades to `DOMAIN_UNSORTED` and records
+    /// `domain.route_degraded`; ingest is never blocked by an uncertain route.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MnemosError`] when any ML provider fails, storage fails, or
+    /// the response lacks a node `$id`.
+    pub async fn ingest_with_domain(
+        &self,
+        text: &str,
+        engram_type: EngramType,
+        domain: Option<String>,
+    ) -> mnemos_core::Result<EngramId> {
+        if domain.is_none() {
+            mnemos_telemetry::global().record(
+                "mnemos-ingestion",
+                "domain.route_degraded",
+                false,
+                "no explicit domain; routing to unsorted",
+            );
+        }
+        let id = self
+            .ingest_inner(
+                text,
+                engram_type,
+                None,
+                SeqFields {
+                    domain,
+                    ..SeqFields::default()
+                },
+            )
+            .await;
+        match &id {
+            Ok(id) => mnemos_telemetry::global().record(
+                "mnemos-ingestion",
+                "ingest",
+                true,
+                &format!("engram_id={id}"),
+            ),
+            Err(error) => mnemos_telemetry::global().record(
+                "mnemos-ingestion",
+                "ingest",
+                false,
+                &error.to_string(),
+            ),
+        }
+        id
     }
 
     /// Ingest one memory with an optional importance override.
@@ -329,6 +501,180 @@ impl IngestionPipeline {
         Ok((head, pos, domain))
     }
 
+    /// Create an empty `Document` and return its node id.
+    ///
+    /// `source_artifact` is written with the [`SEQ_ABSENT`] sentinel when
+    /// absent, and `updated_at` starts equal to `created_at`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MnemosError::Storage`] on id overflow, query build or
+    /// transport failure, or a missing node `$id` in the response.
+    pub async fn create_document(
+        &self,
+        title: &str,
+        description: &str,
+        domain: &str,
+        source_artifact: Option<u64>,
+    ) -> mnemos_core::Result<u64> {
+        let now = Utc::now().to_rfc3339();
+        let artifact = match source_artifact {
+            Some(id) => to_i64(id)?,
+            None => SEQ_ABSENT,
+        };
+        let request = create_document(
+            title.to_string(),
+            description.to_string(),
+            domain.to_string(),
+            artifact,
+            now,
+        )
+        .map_err(storage_error)?;
+        let response: serde_json::Value = self
+            .storage
+            .client()
+            .query(request)
+            .send()
+            .await
+            .map_err(storage_error)?;
+        parse_node_id(&response)
+    }
+
+    /// Append one chunk to a document in reading order.
+    ///
+    /// Reads the document tail (one point read), refuses at the configured
+    /// cap, writes the engram with the document's order fields, links both
+    /// `HasChunk`/`ChunkOf` edges, then advances the tail. Returns
+    /// `(engram_id, chunk_ord)`.
+    ///
+    /// The tail write is deliberately last: `document info` reconciles a lost
+    /// tail (list length > `chunk_count`) so a crashed append resumes without
+    /// duplicating an ord.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MnemosError::NotFound`] when the document does not exist,
+    /// [`MnemosError::Internal`] when the configured chunk cap is reached,
+    /// and [`MnemosError::Storage`] on any ML, id, query or transport failure.
+    pub async fn ingest_chunk(
+        &self,
+        text: &str,
+        engram_type: EngramType,
+        importance: Option<f64>,
+        document_id: u64,
+        at: Option<i64>,
+        attach: &[(u64, String)],
+    ) -> mnemos_core::Result<(EngramId, i64)> {
+        let doc_id = to_i64(document_id)?;
+        let request = get_document(doc_id).map_err(storage_error)?;
+        let response: serde_json::Value = self
+            .storage
+            .client()
+            .query(request)
+            .send()
+            .await
+            .map_err(storage_error)?;
+        let doc = parse_document(&response).ok_or_else(|| {
+            MnemosError::NotFound(format!("document {document_id} not found"))
+        })?;
+
+        let max_chunks = DocumentsConfig::from_env().max_chunks;
+        if doc.chunk_count >= max_chunks {
+            return Err(MnemosError::Internal(format!(
+                "document {document_id} is at its chunk cap: chunk_count={} >= MNEMOS_DOCUMENT_MAX_CHUNKS={max_chunks}; refusing to ingest (never truncate)",
+                doc.chunk_count
+            )));
+        }
+
+        let ord = at.unwrap_or(doc.next_ord);
+
+        // The document is one chain: its head is the lowest existing chunk.
+        // An empty document has no head, so append starts a fresh chain.
+        let request = list_chunks(doc_id, max_chunks).map_err(storage_error)?;
+        let response: serde_json::Value = self
+            .storage
+            .client()
+            .query(request)
+            .send()
+            .await
+            .map_err(storage_error)?;
+        let head = parse_chunk_rows(&response)
+            .into_iter()
+            .min_by_key(|(_, chunk_ord)| *chunk_ord)
+            .map(|(id, _)| id);
+
+        let engram_id = self
+            .ingest_inner(
+                text,
+                engram_type,
+                importance,
+                SeqFields {
+                    head,
+                    pos: ord,
+                    explicit_pos: None,
+                    document_id: Some(document_id),
+                    chunk_ord: Some(ord),
+                    domain: Some(doc.domain.clone()),
+                },
+            )
+            .await?;
+        let engram_param = to_i64(engram_id)?;
+
+        for request in [
+            connect_has_chunk(doc_id, engram_param, ord).map_err(storage_error)?,
+            connect_chunk_of(engram_param, doc_id, ord).map_err(storage_error)?,
+        ] {
+            let _: serde_json::Value = self
+                .storage
+                .client()
+                .query(request)
+                .send()
+                .await
+                .map_err(storage_error)?;
+        }
+
+        let request = set_document_tail(
+            doc_id,
+            engram_param,
+            ord.saturating_add(1),
+            doc.chunk_count.saturating_add(1),
+            Utc::now().to_rfc3339(),
+        )
+        .map_err(storage_error)?;
+        let _: serde_json::Value = self
+            .storage
+            .client()
+            .query(request)
+            .send()
+            .await
+            .map_err(storage_error)?;
+
+        for (artifact_id, caption) in attach {
+            let request = connect_attached_to(
+                to_i64(*artifact_id)?,
+                engram_param,
+                caption.clone(),
+                ord,
+            )
+            .map_err(storage_error)?;
+            let _: serde_json::Value = self
+                .storage
+                .client()
+                .query(request)
+                .send()
+                .await
+                .map_err(storage_error)?;
+        }
+
+        mnemos_telemetry::global().record(
+            "mnemos-ingestion",
+            "ingest_chunk",
+            true,
+            &format!("document={document_id} engram_id={engram_id} ord={ord}"),
+        );
+        Ok((engram_id, ord))
+    }
+
     /// The ingest workhorse shared by [`Self::ingest`] and
     /// [`Self::ingest_with_importance`] (telemetry wraps at that layer).
     ///
@@ -363,6 +709,13 @@ impl IngestionPipeline {
         let timestamp = Utc::now().to_rfc3339();
 
         let order = seq.resolve(SEQ_ABSENT);
+        // No explicit domain (legacy caller, inferless predecessor, or a
+        // degraded route) never blocks the write: quarantine instead.
+        let domain = if order.domain.is_empty() {
+            DOMAIN_UNSORTED.to_string()
+        } else {
+            order.domain.clone()
+        };
         let request = create_full_engram(
             text.to_string(),
             emotional_charge,
@@ -401,7 +754,7 @@ impl IngestionPipeline {
 
         for concept in &concepts {
             let (concept_id, known_source_count) =
-                self.get_or_create_concept(concept).await?;
+                self.get_or_create_concept(concept, &domain).await?;
             connect_edge(&self.storage, engram_id, concept_id, "Recalls").await?;
             connect_edge(&self.storage, engram_id, concept_id, "AbstractsTo").await?;
             self.bump_source_count(concept_id, known_source_count).await?;
@@ -411,17 +764,21 @@ impl IngestionPipeline {
         Ok(engram_id)
     }
 
-    /// Reuse the `Concept` node with this name when it exists, else create
-    /// it (`source_count` starts at `0`; the increment happens in
-    /// [`Self::bump_source_count`] after both edges link).
+    /// Reuse the `Concept` node with this `(domain, name)` when it exists,
+    /// else create it (`source_count` starts at `0`; the increment happens in
+    /// [`Self::bump_source_count`] after both edges link). There is no global
+    /// name namespace: two domains may each own a concept called `Python`.
     ///
     /// Returns the concept id plus the `source_count` already observed in
     /// the get/create response when available (`None` → fetch in the bump).
     async fn get_or_create_concept(
         &self,
         concept: &ExtractedConcept,
+        domain: &str,
     ) -> mnemos_core::Result<(EngramId, Option<i64>)> {
-        let request = get_concept_by_name(concept.name.clone()).map_err(storage_error)?;
+        let request =
+            get_concept_by_domain_and_name(domain.to_string(), concept.name.clone())
+                .map_err(storage_error)?;
         let response: serde_json::Value = self
             .storage
             .client()
@@ -439,6 +796,7 @@ impl IngestionPipeline {
             concept.confidence,
             formation_date,
             0,
+            domain.to_string(),
         )
         .map_err(storage_error)?;
         let response: serde_json::Value = self
@@ -591,6 +949,155 @@ fn set_engram_seq_ord(engram_id: i64, seq_ord: i64) {
         .returning(["updated"])
 }
 
+// ---------------------------------------------------------------------------
+// Document queries (WP-09). Engram stores the chunks an agent already read;
+// there is no parser, chunker or `--index` flag in this crate.
+// ---------------------------------------------------------------------------
+
+/// Create an empty `Document`. `source_artifact` and `tail_id` use the
+/// [`SEQ_ABSENT`] sentinel for "absent"; `updated_at` starts at `created_at`.
+#[query]
+fn create_document(
+    title: String,
+    description: String,
+    domain: String,
+    source_artifact: i64,
+    created_at: String,
+) {
+    let _ = (&title, &description, &domain, &source_artifact, &created_at);
+    write_batch()
+        .var_as(
+            "document",
+            g().add_n(
+                "Document",
+                vec![
+                    ("title", title),
+                    ("description", description),
+                    ("domain", domain),
+                    ("source_artifact", source_artifact),
+                    ("chunk_count", Expr::val(0_i64)),
+                    ("next_ord", Expr::val(0_i64)),
+                    ("tail_id", Expr::val(SEQ_ABSENT)),
+                    ("created_at", created_at.clone()),
+                    ("updated_at", created_at),
+                ],
+            ),
+        )
+        .returning(["document"])
+}
+
+/// Read every `Document` property for `document info`.
+#[query]
+fn get_document(document_id: i64) {
+    let _ = &document_id;
+    read_batch()
+        .var_as(
+            "document",
+            g().n(NodeRef::param("document_id")).value_map(Some(vec![
+                "$id",
+                "title",
+                "description",
+                "domain",
+                "source_artifact",
+                "chunk_count",
+                "next_ord",
+                "tail_id",
+                "created_at",
+                "updated_at",
+            ])),
+        )
+        .returning(["document"])
+}
+
+/// Advance a document's tail after a successful append.
+#[query]
+fn set_document_tail(
+    document_id: i64,
+    tail_id: i64,
+    next_ord: i64,
+    chunk_count: i64,
+    updated_at: String,
+) {
+    let _ = (&document_id, &tail_id, &next_ord, &chunk_count, &updated_at);
+    write_batch()
+        .var_as(
+            "updated",
+            g().n(NodeRef::param("document_id"))
+                .set_property("tail_id", tail_id)
+                .set_property("next_ord", next_ord)
+                .set_property("chunk_count", chunk_count)
+                .set_property("updated_at", updated_at),
+        )
+        .returning(["updated"])
+}
+
+/// Document → Engram, with `chunk_ord` duplicated on the edge so a `HasChunk`
+/// traversal is sortable without a second projection.
+#[query]
+fn connect_has_chunk(document_id: i64, engram_id: i64, chunk_ord: i64) {
+    let _ = (&document_id, &engram_id, &chunk_ord);
+    write_batch()
+        .var_as(
+            "edge",
+            g().n(NodeRef::param("document_id")).add_e(
+                "HasChunk",
+                NodeRef::param("engram_id"),
+                vec![("chunk_ord", chunk_ord)],
+            ),
+        )
+        .returning(["edge"])
+}
+
+/// Engram → Document, the inverse of [`connect_has_chunk`].
+#[query]
+fn connect_chunk_of(engram_id: i64, document_id: i64, chunk_ord: i64) {
+    let _ = (&engram_id, &document_id, &chunk_ord);
+    write_batch()
+        .var_as(
+            "edge",
+            g().n(NodeRef::param("engram_id")).add_e(
+                "ChunkOf",
+                NodeRef::param("document_id"),
+                vec![("chunk_ord", chunk_ord)],
+            ),
+        )
+        .returning(["edge"])
+}
+
+/// A document's chunks via `HasChunk`, bounded by `limit`.
+#[query]
+fn list_chunks(document_id: i64, limit: i64) {
+    let _ = (&document_id, &limit);
+    read_batch()
+        .var_as(
+            "chunks",
+            g().n(NodeRef::param("document_id"))
+                .out_e(Some(mnemos_core::edges::HAS_CHUNK))
+                .out_n()
+                .limit(limit)
+                .value_map(Some(vec!["$id", "chunk_ord"])),
+        )
+        .returning(["chunks"])
+}
+
+/// Artifact → Engram with the caption and chunk ord on the edge (mirrors
+/// `mnemos-artifacts::connect_attached_to`; ingestion cannot depend on that
+/// crate, so the same static label gets its own query here).
+#[query]
+fn connect_attached_to(artifact_id: i64, engram_id: i64, caption: String, ord: i64) {
+    let _ = (&artifact_id, &engram_id, &caption, &ord);
+    write_batch()
+        .var_as(
+            "edge",
+            g().n(NodeRef::param("artifact_id")).add_e(
+                "AttachedTo",
+                NodeRef::param("engram_id"),
+                vec![("caption", caption), ("ord", ord)],
+            ),
+        )
+        .returning(["edge"])
+}
+
 /// Create one `Concept` node for an extracted concept.
 ///
 /// `source_count` starts at `0`; the caller bumps it to `1` after linking
@@ -602,7 +1109,9 @@ fn create_concept(
     confidence: f64,
     formation_date: String,
     source_count: i64,
+    domain: String,
 ) {
+    let _ = (&name, &domain);
     write_batch()
         .var_as(
             "concept",
@@ -613,28 +1122,35 @@ fn create_concept(
                     ("confidence", confidence),
                     ("formation_date", formation_date),
                     ("source_count", source_count),
+                    ("domain", domain),
                 ],
             ),
         )
         .returning(["concept"])
 }
 
-/// Look up one `Concept` by exact name (dedup read).
+/// Look up one `Concept` by `(domain, name)` — the ONLY concept identity.
 ///
 /// DSL methods grep-verified in `helix-ast 0.1.0` (`traversal.rs`):
-/// `n_with_label_where` (label + `SourcePredicate`, a `Predicate` alias)
-/// with a `String` runtime value — the same shape as `neighbors_query`'s
-/// `Predicate::eq("$label", edge_label)` in `mnemos-stimulation` — then
-/// `limit` (`i64: Into<StreamBound>`) and a `value_map` projection.
+/// `n_with_label_where` (label + `SourcePredicate`, a `Predicate` alias),
+/// `Predicate::and` / `Predicate::eq` (`expr.rs`), `limit`
+/// (`i64: Into<StreamBound>`) and a `value_map` projection.
 /// `#[query]` params are `i64`, never `u64`.
 #[query]
-fn get_concept_by_name(name: String) {
+fn get_concept_by_domain_and_name(domain: String, name: String) {
+    let _ = (&domain, &name);
     read_batch()
         .var_as(
             "concept",
-            g().n_with_label_where("Concept", SourcePredicate::eq("name", name))
-                .limit(1_i64)
-                .value_map(Some(vec!["$id", "name", "source_count"])),
+            g().n_with_label_where(
+                "Concept",
+                Predicate::and(vec![
+                    Predicate::eq("domain", domain),
+                    Predicate::eq("name", name),
+                ]),
+            )
+            .limit(1_i64)
+            .value_map(Some(vec!["$id", "name", "domain", "source_count"])),
         )
         .returning(["concept"])
 }
@@ -878,6 +1394,63 @@ fn json_optional_i64(value: &serde_json::Value) -> Option<i64> {
         .or_else(|| value.as_str().and_then(|s| s.parse::<i64>().ok()))
 }
 
+/// Parse one `get_document` row; `None` means the id has no `Document` node.
+/// Absent-id properties use the [`SEQ_ABSENT`] sentinel, while real zeroes
+/// (`chunk_count = 0`, `next_ord = 0`) are kept.
+fn parse_document(response: &serde_json::Value) -> Option<Document> {
+    let row = match response.get("document") {
+        Some(serde_json::Value::Array(items)) => items.first()?,
+        Some(row) if row.is_object() => row,
+        _ => return None,
+    };
+    let text = |key: &str| {
+        row.get(key)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+    let number = |key: &str| row.get(key).and_then(json_optional_i64).unwrap_or(0);
+    let opt_id = |key: &str| {
+        row.get(key)
+            .and_then(json_optional_i64)
+            .and_then(|value| u64::try_from(value).ok())
+    };
+    let domain = text("domain");
+    Some(Document {
+        id: row.get("$id").and_then(json_id),
+        title: text("title"),
+        description: text("description"),
+        domain: if domain.is_empty() {
+            mnemos_core::shared_domain()
+        } else {
+            domain
+        },
+        source_artifact: opt_id("source_artifact"),
+        chunk_count: number("chunk_count"),
+        next_ord: number("next_ord"),
+        tail_id: opt_id("tail_id"),
+        created_at: text("created_at"),
+        updated_at: text("updated_at"),
+    })
+}
+
+/// Parse `list_chunks` rows into `(engram_id, chunk_ord)`, skipping absent
+/// (`-1`) orders so a sentinel can never become a chain head.
+fn parse_chunk_rows(response: &serde_json::Value) -> Vec<(EngramId, i64)> {
+    let rows: &[serde_json::Value] = match response.get("chunks") {
+        Some(serde_json::Value::Array(items)) => items,
+        Some(item) if item.is_object() => std::slice::from_ref(item),
+        _ => return Vec::new(),
+    };
+    rows.iter()
+        .filter_map(|row| {
+            let id = row.get("$id").and_then(json_id)?;
+            let chunk_ord = row.get("chunk_ord").and_then(json_optional_i64)?;
+            Some((id, chunk_ord))
+        })
+        .collect()
+}
+
 /// Coerce a JSON `source_count` (`i64`, `u64`, or finite `f64`) to `i64`.
 fn json_source_count(value: &serde_json::Value) -> Option<i64> {
     if let Some(count) = value.as_i64() {
@@ -895,7 +1468,7 @@ fn json_source_count(value: &serde_json::Value) -> Option<i64> {
 }
 
 /// Extract the first `Concept` row (`$id` + optional `source_count`) from a
-/// `get_concept_by_name` response; `None` means "no such concept".
+/// `get_concept_by_domain_and_name` response; `None` means "no such concept".
 ///
 /// Handles `{"concept": [{...}]}`, a bare `{"concept": {...}}` object, and
 /// empty/missing/null bindings (→ `None`).
@@ -987,6 +1560,7 @@ mod tests {
             0.9,
             "2026-09-03T00:00:00Z".to_string(),
             0,
+            DOMAIN_SHARED.to_string(),
         )
         .expect("concept query builds");
         assert_eq!(request.query_name(), Some("create_concept"));
@@ -1001,9 +1575,15 @@ mod tests {
 
     #[test]
     fn concept_dedup_queries_build_typed_requests() {
-        // No live DB: proves the #[query] wiring (params, kind, name).
-        let request = get_concept_by_name("sky".to_string()).expect("lookup builds");
-        assert_eq!(request.query_name(), Some("get_concept_by_name"));
+        // No live DB: proves the #[query] wiring (params, kind, name) AND
+        // that both halves of the (domain, name) identity reach the query.
+        let request =
+            get_concept_by_domain_and_name("code.rust".to_string(), "sky".to_string())
+                .expect("lookup builds");
+        assert_eq!(
+            request.query_name(),
+            Some("get_concept_by_domain_and_name")
+        );
         assert!(matches!(
             request.request_type(),
             helix_db::QueryRequestType::Read
@@ -1013,6 +1593,15 @@ mod tests {
             params.get("name"),
             Some(helix_db::QueryValue::String(s)) if s == "sky"
         ));
+        assert!(matches!(
+            params.get("domain"),
+            Some(helix_db::QueryValue::String(s)) if s == "code.rust"
+        ));
+        // The AND predicate itself is in the query AST (not in params).
+        let wire = request.to_json_string().expect("query serializes");
+        assert!(wire.contains("\"and\""), "wire was {wire}");
+        assert!(wire.contains("\"domain\""), "wire was {wire}");
+        assert!(wire.contains("\"name\""), "wire was {wire}");
 
         let request = get_concept_source_count(7).expect("count read builds");
         assert_eq!(request.query_name(), Some("get_concept_source_count"));
@@ -1125,6 +1714,76 @@ mod tests {
         assert_eq!(clamp_importance(f64::NAN), 0.0);
         assert_eq!(clamp_importance(f64::INFINITY), 1.0);
         assert_eq!(clamp_importance(f64::NEG_INFINITY), 0.0);
+    }
+
+    #[test]
+    fn domain_route_bands_into_assign_review_and_quarantine() {
+        let mut policy = DomainPolicy {
+            id: None,
+            domain: "code.rust".to_string(),
+            tau_relevance: 0.7,
+            tau_abstain: 0.3,
+            tau_route_in: 0.8,
+            tau_route_out: 0.4,
+            sample_count: 0,
+            rewarded: 0,
+            unrewarded: 0,
+            updated_at: String::new(),
+        };
+        let high = classify_domain_route(Some(("code.rust", 0.81)), Some(&policy));
+        assert_eq!(high.domain, "code.rust");
+        assert!(!high.review && !high.degraded);
+
+        let band = classify_domain_route(Some(("cooking", 0.55)), Some(&policy));
+        assert_eq!(band.domain, "cooking");
+        assert!(band.review && !band.degraded);
+
+        let low = classify_domain_route(Some(("medicine", 0.39)), Some(&policy));
+        assert_eq!(low.domain, DOMAIN_UNSORTED);
+        assert!(low.degraded);
+
+        // Default thresholds (no policy) are 0.7 / 0.3.
+        let defaults = classify_domain_route(Some(("code.rust", 0.7)), None);
+        assert_eq!(defaults.domain, "code.rust");
+        assert!(!defaults.review);
+        policy.tau_route_in = 0.99;
+        policy.tau_route_out = 0.98;
+        let policy_band = classify_domain_route(Some(("cooking", 0.5)), Some(&policy));
+        assert!(policy_band.review, "tau values must come from DomainPolicy");
+
+        let unavailable = classify_domain_route(None, None);
+        assert_eq!(unavailable, DomainRoute::degraded());
+        assert!(unavailable.degraded);
+    }
+
+    #[test]
+    fn domain_route_question_excludes_quarantine_and_unsorted() {
+        let domain = |name: &str, quarantine: bool| Domain {
+            id: None,
+            name: name.to_string(),
+            description: format!("{name} description"),
+            parent: None,
+            embedding: None,
+            quarantine,
+            created_at: String::new(),
+        };
+        assert!(domain_route_question(&[]).is_none());
+        assert!(domain_route_question(&[domain(DOMAIN_UNSORTED, false)]).is_none());
+        let question = domain_route_question(&[
+            domain("code.rust", false),
+            domain("quarantined", true),
+            domain(DOMAIN_SHARED, false),
+        ])
+        .expect("question built");
+        assert_eq!(question.name, "domain_route");
+        assert_eq!(question.options.len(), 2);
+        assert_eq!(
+            question.options.get("code.rust").map(String::as_str),
+            Some("code.rust description")
+        );
+        assert!(question.options.contains_key(DOMAIN_SHARED));
+        assert!(!question.options.contains_key("quarantined"));
+        assert!(!question.options.contains_key(DOMAIN_UNSORTED));
     }
 
     #[test]
@@ -1341,7 +2000,11 @@ mod tests {
         // before/after delta keeps the test robust to re-runs against a
         // non-empty DB.
         async fn lookup(storage: &Storage) -> Option<(EngramId, Option<i64>)> {
-            let request = get_concept_by_name("sky".to_string()).unwrap();
+            let request = get_concept_by_domain_and_name(
+                DOMAIN_UNSORTED.to_string(),
+                "sky".to_string(),
+            )
+            .unwrap();
             let response: serde_json::Value =
                 storage.client().query(request).send().await.unwrap();
             parse_concept_lookup(&response)
@@ -1397,5 +2060,116 @@ mod tests {
             .ingest_with_importance("The sky is blue.", EngramType::Episodic, Some(0.9))
             .await
             .unwrap();
+    }
+
+    #[test]
+    fn document_queries_build_typed_requests() {
+        let create = create_document(
+            "Title".to_string(),
+            "Desc".to_string(),
+            "ml".to_string(),
+            SEQ_ABSENT,
+            "2026-01-01T00:00:00Z".to_string(),
+        )
+        .expect("create_document builds");
+        assert_eq!(create.query_name(), Some("create_document"));
+        assert!(matches!(
+            create.request_type(),
+            helix_db::QueryRequestType::Write
+        ));
+
+        let read = get_document(41).expect("get_document builds");
+        assert_eq!(read.query_name(), Some("get_document"));
+        assert!(matches!(
+            read.request_type(),
+            helix_db::QueryRequestType::Read
+        ));
+        let params = read.parameters().expect("parameters present");
+        assert!(matches!(
+            params.get("document_id"),
+            Some(helix_db::QueryValue::I64(41))
+        ));
+
+        let tail = set_document_tail(41, 130, 3, 3, "now".to_string())
+            .expect("set_document_tail builds");
+        assert_eq!(tail.query_name(), Some("set_document_tail"));
+        assert!(matches!(
+            tail.request_type(),
+            helix_db::QueryRequestType::Write
+        ));
+
+        for (request, name) in [
+            (
+                connect_has_chunk(41, 130, 2).expect("has_chunk builds"),
+                "connect_has_chunk",
+            ),
+            (
+                connect_chunk_of(130, 41, 2).expect("chunk_of builds"),
+                "connect_chunk_of",
+            ),
+            (
+                connect_attached_to(12, 130, "Fig 1".to_string(), 2)
+                    .expect("attached_to builds"),
+                "connect_attached_to",
+            ),
+        ] {
+            assert_eq!(request.query_name(), Some(name));
+            assert!(matches!(
+                request.request_type(),
+                helix_db::QueryRequestType::Write
+            ));
+        }
+
+        let chunks = list_chunks(41, 8).expect("list_chunks builds");
+        assert_eq!(chunks.query_name(), Some("list_chunks"));
+        assert!(matches!(
+            chunks.request_type(),
+            helix_db::QueryRequestType::Read
+        ));
+        let params = chunks.parameters().expect("parameters present");
+        assert!(matches!(
+            params.get("limit"),
+            Some(helix_db::QueryValue::I64(8))
+        ));
+    }
+
+    #[test]
+    fn parse_document_reads_props_and_maps_sentinels_to_none() {
+        let response = json!({"document": [{
+            "$id": 41,
+            "title": "Attention Is All You Need",
+            "description": "paper",
+            "domain": "ml",
+            "source_artifact": -1,
+            "chunk_count": 3,
+            "next_ord": 3,
+            "tail_id": 130,
+            "created_at": "t0",
+            "updated_at": "t1"
+        }]});
+        let doc = parse_document(&response).expect("document parses");
+        assert_eq!(doc.id, Some(41));
+        assert_eq!(doc.title, "Attention Is All You Need");
+        assert_eq!(doc.source_artifact, None);
+        assert_eq!(doc.chunk_count, 3);
+        assert_eq!(doc.next_ord, 3);
+        assert_eq!(doc.tail_id, Some(130));
+        assert_eq!(doc.domain, "ml");
+
+        let empty = json!({"document": []});
+        assert!(parse_document(&empty).is_none());
+    }
+
+    #[test]
+    fn parse_chunk_rows_keeps_zero_and_skips_absent_ord() {
+        let response = json!({"chunks": [
+            {"$id": 1, "chunk_ord": 0},
+            {"$id": 2, "chunk_ord": -1},
+            {"$id": 3, "chunk_ord": 2}
+        ]});
+        assert_eq!(
+            parse_chunk_rows(&response),
+            vec![(1, 0), (3, 2)]
+        );
     }
 }

@@ -60,10 +60,15 @@ pub enum ForgetKind {
 pub enum Command {
     /// `ingest <text...>` — store one episodic memory.
     /// `--seq <prev_id> [--seq-pos N]` chains via `TemporalSequence`.
+    /// `--document <id> [--at N] [--attach <artifact_id>[:caption]]...` appends
+    /// one chunk to a document; it cannot be combined with `--seq`.
     Ingest {
         text: String,
         prev_id: Option<u64>,
         seq_pos: Option<i64>,
+        document: Option<u64>,
+        at: Option<i64>,
+        attach: Vec<(u64, String)>,
     },
     /// `recall <query...> [--limit N] [--follow-seq <id> --depth N --dir up|down|both]` — recall top-`limit` memories.
     Recall {
@@ -99,7 +104,7 @@ pub enum Command {
     Links {
         id: u64,
     },
-    /// `update <id> [--title ...] [--description ...] [--domain ...]` — patch one node.
+    /// `update <id> [--title STR] [--description TEXT] [--domain SLUG]` — patch one node.
     Update {
         id: u64,
         title: Option<String>,
@@ -113,6 +118,22 @@ pub enum Command {
         hard: bool,
         delete_bytes: bool,
         force: bool,
+    },
+    /// `document create --title STR [--description TEXT] [--domain d] [--source-artifact id]`.
+    DocumentCreate {
+        title: String,
+        description: String,
+        domain: String,
+        source_artifact: Option<u64>,
+    },
+    /// `document info <id>` — tail, ord gaps and reconciled next_ord as JSON.
+    DocumentInfo {
+        id: u64,
+    },
+    /// `document forget <id> [--hard]` — drop a document (and its chunks when hard).
+    DocumentForget {
+        id: u64,
+        hard: bool,
     },
     /// `consolidate` — run one consolidation ("sleep") cycle.
     Consolidate,
@@ -162,6 +183,7 @@ pub fn parse_args(argv: &[String]) -> Command {
         "links" => parse_links(&rest),
         "update" => parse_update(&rest),
         "forget" => parse_forget(&rest),
+        "document" => parse_document(&rest),
         "consolidate" => Command::Consolidate,
         "setup" => parse_setup(&rest),
         "stats" => Command::Stats,
@@ -178,10 +200,30 @@ pub fn parse_args(argv: &[String]) -> Command {
     }
 }
 
-/// Parse the tail of `ingest <text...> [--seq <prev_id>] [--seq-pos N]`.
+/// Parse one `--attach` value: `<artifact_id>[:caption]`.
+///
+/// Splits on the FIRST `:` so a caption may contain colons (`12:a:b` is id
+/// `12` with caption `a:b`).
+fn parse_attach(value: &str) -> std::result::Result<(u64, String), String> {
+    let (id, caption) = match value.split_once(':') {
+        Some((id, caption)) => (id, caption),
+        None => (value, ""),
+    };
+    let id = id
+        .trim()
+        .parse::<u64>()
+        .map_err(|_| format!("--attach artifact id is not a number: {id:?}"))?;
+    Ok((id, caption.to_string()))
+}
+
+/// Parse the tail of `ingest <text...> [--seq <prev_id>] [--seq-pos N]
+/// [--document <id> [--at N] [--attach <artifact_id>[:caption]]...]`.
 fn parse_ingest(rest: &[&str]) -> Command {
     let mut prev_id: Option<u64> = None;
     let mut seq_pos: Option<i64> = None;
+    let mut document: Option<u64> = None;
+    let mut at: Option<i64> = None;
+    let mut attach: Vec<(u64, String)> = Vec::new();
     let mut text_parts: Vec<&str> = Vec::new();
     let mut i = 0;
     while i < rest.len() {
@@ -220,6 +262,52 @@ fn parse_ingest(rest: &[&str]) -> Command {
                     message: "--seq-pos needs a number: engram ingest <text...> [--seq-pos N]".to_string(),
                 };
             }
+        } else if w == "--document" {
+            i += 1;
+            let Some(v) = rest.get(i).and_then(|s| s.parse::<u64>().ok()) else {
+                return Command::Invalid {
+                    message: "--document needs a number: engram ingest <text...> --document <id>".to_string(),
+                };
+            };
+            document = Some(v);
+        } else if let Some(v) = w.strip_prefix("--document=") {
+            let Ok(n) = v.parse::<u64>() else {
+                return Command::Invalid {
+                    message: "--document needs a number: engram ingest <text...> --document <id>".to_string(),
+                };
+            };
+            document = Some(n);
+        } else if w == "--at" {
+            i += 1;
+            let Some(v) = rest.get(i).and_then(|s| s.parse::<i64>().ok()) else {
+                return Command::Invalid {
+                    message: "--at needs a number: engram ingest <text...> --document <id> [--at N]".to_string(),
+                };
+            };
+            at = Some(v);
+        } else if let Some(v) = w.strip_prefix("--at=") {
+            let Ok(n) = v.parse::<i64>() else {
+                return Command::Invalid {
+                    message: "--at needs a number: engram ingest <text...> --document <id> [--at N]".to_string(),
+                };
+            };
+            at = Some(n);
+        } else if w == "--attach" {
+            i += 1;
+            let Some(value) = rest.get(i) else {
+                return Command::Invalid {
+                    message: "--attach needs <artifact_id>[:caption]: engram ingest <text...> --document <id> [--attach <artifact_id>[:caption]]".to_string(),
+                };
+            };
+            match parse_attach(value) {
+                Ok(pair) => attach.push(pair),
+                Err(message) => return Command::Invalid { message },
+            }
+        } else if let Some(v) = w.strip_prefix("--attach=") {
+            match parse_attach(v) {
+                Ok(pair) => attach.push(pair),
+                Err(message) => return Command::Invalid { message },
+            }
         } else {
             text_parts.push(w);
         }
@@ -227,15 +315,27 @@ fn parse_ingest(rest: &[&str]) -> Command {
     }
     let text = text_parts.join(" ");
     if text.trim().is_empty() {
-        Command::Invalid {
+        return Command::Invalid {
             message: "ingest needs text: engram ingest <text...>".to_string(),
-        }
-    } else {
-        Command::Ingest {
-            text,
-            prev_id,
-            seq_pos,
-        }
+        };
+    }
+    if document.is_some() && (prev_id.is_some() || seq_pos.is_some()) {
+        return Command::Invalid {
+            message: "--document cannot be combined with --seq/--seq-pos: a chunk's position comes from the document".to_string(),
+        };
+    }
+    if document.is_none() && (at.is_some() || !attach.is_empty()) {
+        return Command::Invalid {
+            message: "--at and --attach require --document <id>".to_string(),
+        };
+    }
+    Command::Ingest {
+        text,
+        prev_id,
+        seq_pos,
+        document,
+        at,
+        attach,
     }
 }
 
@@ -430,7 +530,7 @@ fn parse_link(rest: &[&str]) -> Command {
             i += 1;
             let Some(value) = rest.get(i) else {
                 return Command::Invalid {
-                    message: "--caption needs a value: engram link <from> <to> --as <label> [--caption \"...\"]".to_string(),
+                    message: "--caption needs a value: engram link <from> <to> --as <label> [--caption TEXT]".to_string(),
                 };
             };
             caption = (*value).to_string();
@@ -460,7 +560,7 @@ fn parse_link(rest: &[&str]) -> Command {
     }
     if positional.len() != 2 {
         return Command::Invalid {
-            message: "link needs <from> <to>: engram link <from> <to> --as <label> [--caption \"...\"] [--ord N]".to_string(),
+            message: "link needs <from> <to>: engram link <from> <to> --as <label> [--caption TEXT] [--ord N]".to_string(),
         };
     }
     let Some(from) = positional[0].parse::<u64>().ok() else {
@@ -582,11 +682,11 @@ fn parse_links(rest: &[&str]) -> Command {
     Command::Links { id }
 }
 
-/// Parse the tail of `update <id> [--title ...] [--description ...] [--domain ...]`.
+/// Parse the tail of `update <id> [--title STR] [--description TEXT] [--domain SLUG]`.
 fn parse_update(rest: &[&str]) -> Command {
     let Some(id) = rest.first().and_then(|s| s.parse::<u64>().ok()) else {
         return Command::Invalid {
-            message: "update needs an id: engram update <id> [--title ...] [--description ...] [--domain ...]".to_string(),
+            message: "update needs an id: engram update <id> [--title STR] [--description TEXT] [--domain SLUG]".to_string(),
         };
     };
     let mut title: Option<String> = None;
@@ -603,7 +703,7 @@ fn parse_update(rest: &[&str]) -> Command {
             (&mut domain, "--domain")
         } else {
             return Command::Invalid {
-                message: format!("unknown update option {word:?}: engram update <id> [--title ...] [--description ...] [--domain ...]"),
+                message: format!("unknown update option {word:?}: engram update <id> [--title STR] [--description TEXT] [--domain SLUG]"),
             };
         };
         i += 1;
@@ -669,6 +769,113 @@ fn parse_forget(rest: &[&str]) -> Command {
     }
 }
 
+/// Parse `document create|info|forget`.
+fn parse_document(rest: &[&str]) -> Command {
+    let Some(action) = rest.first() else {
+        return Command::Invalid {
+            message: "document needs a subcommand: engram document create|info|forget".to_string(),
+        };
+    };
+    match *action {
+        "create" => {
+            let mut title: Option<String> = None;
+            let mut description = String::new();
+            let mut domain = "shared".to_string();
+            let mut source_artifact: Option<u64> = None;
+            let mut i = 1;
+            while i < rest.len() {
+                let word = rest[i];
+                // Both `--flag value` and `--flag=value` are accepted.
+                let inline = word.find('=').map(|at| (&word[..at], &word[at + 1..]));
+                let (flag, attached): (&str, Option<&str>) = match inline {
+                    Some((name, value)) => (name, Some(value)),
+                    None => (word, None),
+                };
+                let value = match attached {
+                    Some(value) => value,
+                    None => {
+                        i += 1;
+                        match rest.get(i) {
+                            Some(value) => *value,
+                            None => {
+                                return Command::Invalid {
+                                    message: format!("{flag} needs a value"),
+                                };
+                            }
+                        }
+                    }
+                };
+                match flag {
+                    "--title" => title = Some(value.to_string()),
+                    "--description" => description = value.to_string(),
+                    "--domain" => domain = value.to_string(),
+                    "--source-artifact" => {
+                        let Ok(id) = value.parse::<u64>() else {
+                            return Command::Invalid {
+                                message: format!("--source-artifact needs a number: {value:?}"),
+                            };
+                        };
+                        source_artifact = Some(id);
+                    }
+                    other => {
+                        return Command::Invalid {
+                            message: format!("unknown document create option {other:?}: --title --description --domain --source-artifact"),
+                        };
+                    }
+                }
+                i += 1;
+            }
+            let Some(title) = title else {
+                return Command::Invalid {
+                    message: "document create needs --title: engram document create --title \"...\" [--description TEXT] [--domain d] [--source-artifact id]".to_string(),
+                };
+            };
+            Command::DocumentCreate {
+                title,
+                description,
+                domain,
+                source_artifact,
+            }
+        }
+        "info" => {
+            if rest.len() != 2 {
+                return Command::Invalid {
+                    message: "document info needs one id: engram document info <id>".to_string(),
+                };
+            }
+            let Ok(id) = rest[1].parse::<u64>() else {
+                return Command::Invalid {
+                    message: format!("document info id is not a number: {:?}", rest[1]),
+                };
+            };
+            Command::DocumentInfo { id }
+        }
+        "forget" => {
+            let Some(id) = rest.get(1).and_then(|s| s.parse::<u64>().ok()) else {
+                return Command::Invalid {
+                    message: "document forget needs an id: engram document forget <id> [--hard]"
+                        .to_string(),
+                };
+            };
+            let mut hard = false;
+            for word in &rest[2..] {
+                match *word {
+                    "--hard" => hard = true,
+                    other => {
+                        return Command::Invalid {
+                            message: format!("unknown document forget option {other:?}: [--hard]"),
+                        };
+                    }
+                }
+            }
+            Command::DocumentForget { id, hard }
+        }
+        other => Command::Invalid {
+            message: format!("unknown document subcommand {other:?}; expected create|info|forget"),
+        },
+    }
+}
+
 /// Parse `setup` (no args — dimension comes from env `EMBEDDING_DIM`).
 fn parse_setup(rest: &[&str]) -> Command {
     if rest.is_empty() {
@@ -687,14 +894,18 @@ fn usage() -> &'static str {
      commands:\n\
      \x20 ingest <text...>  store one episodic memory (no sequence needed)\n\
      \x20   optionally sequential: --seq <prev_id> links this engram after <prev_id> via TemporalSequence (use previous ingest's returned id); --seq-pos N groups many engrams at same position N before next (fan-out at level)\n\
-     \x20 recall <query...> [--limit N]  recall top-N memories as JSON (default 5); sequential results show [sequential: pos=N head=...]; prints \"I don't know\" when no hit clears the relevance floor (MNEMOS_RECALL_MIN_SIM, default 0.70)\n\
+     \x20   as a document chunk: --document <id> [--at N] [--attach <artifact_id>[:caption]] (repeatable; cannot combine with --seq)\n\
+     \x20 document create --title STR [--description TEXT] [--domain d] [--source-artifact id]  create a document\n\
+     \x20 document info <id>                 print chunk_count, next_ord and ord_gaps for crash resume\n\
+     \x20 document forget <id> [--hard]      delete a document (--hard also drops its chunks)\n\
+     \x20 recall <query...> [--limit N]  recall top-N memories as JSON (default 5); sequential results show [sequential: pos=N head=ID]; prints \"I don't know\" when no hit clears the relevance floor (MNEMOS_RECALL_MIN_SIM, default 0.70)\n\
      \x20   optionally walk chain: --follow-seq <id> start from engram <id> (ignore query), --depth N steps (default 10), --dir up|down|both (default down) to traverse TemporalSequence\n\
      \x20 reward <score -1.0 to 1.0> [--recall-id N | attributions csv]  reward a recall based on relevancy of recalled memories so memory learns (edge weights via Adam) — must reward each recall (1.0 relevant positive, -1.0 irrelevant negative, 0 no-op)\n\
      \x20 consolidate                         run one consolidation cycle\n\
-     \x20 link <from> <to> --as <label> [--caption \"...\"] [--ord N]  add an edge (idempotent; ord 0 = append)\n\
+     \x20 link <from> <to> --as <label> [--caption TEXT] [--ord N]  add an edge (idempotent; ord 0 = append)\n\
      \x20 unlink <from> <to> --as <label> [--edge-id N]  remove one or all labeled edges\n\
      \x20 links <id>                          list both directions of a node's edges with ids\n\
-     \x20 update <id> [--title ...] [--description ...] [--domain ...]  patch a node\n\
+     \x20 update <id> [--title STR] [--description TEXT] [--domain SLUG]  patch a node\n\
      \x20 forget engram|document|artifact <id> [--hard] [--delete-bytes] [--force]  delete (bytes only on explicit opt-in)\n\
      \x20 stats                               print memory stats as JSON\n\
      \x20 status                              check embedding + LLM reachability, memory stats, and learning state (model seed|local, feedback reward_events, alpha, shadow|active)"
@@ -708,14 +919,18 @@ fn usage_all() -> &'static str {
      commands:\n\
      \x20 ingest <text...>  store one episodic memory (no sequence needed)\n\
      \x20   optionally sequential: --seq <prev_id> links after <prev_id> via TemporalSequence (use previous ingest's returned id); --seq-pos N groups many engrams at same position N before next (fan-out)\n\
-     \x20 recall <query...> [--limit N]  recall top-N memories as JSON (default 5); sequential results show [sequential: pos=N head=...]; prints \"I don't know\" when no hit clears the relevance floor (MNEMOS_RECALL_MIN_SIM, default 0.70)\n\
+     \x20   as a document chunk: --document <id> [--at N] [--attach <artifact_id>[:caption]] (repeatable; cannot combine with --seq)\n\
+     \x20 document create --title STR [--description TEXT] [--domain d] [--source-artifact id]  create a document\n\
+     \x20 document info <id>                 print chunk_count, next_ord and ord_gaps for crash resume\n\
+     \x20 document forget <id> [--hard]      delete a document (--hard also drops its chunks)\n\
+     \x20 recall <query...> [--limit N]  recall top-N memories as JSON (default 5); sequential results show [sequential: pos=N head=ID]; prints \"I don't know\" when no hit clears the relevance floor (MNEMOS_RECALL_MIN_SIM, default 0.70)\n\
      \x20   optionally walk chain: --follow-seq <id> start from <id> (ignore query), --depth N steps (default 10), --dir up|down|both (default down) to traverse TemporalSequence\n\
      \x20 reward <score -1.0 to 1.0> [--recall-id N | attributions csv]  reward a recall based on relevancy of recalled memories so memory learns (edge weights via Adam) — must reward each recall (1.0 relevant positive, -1.0 irrelevant negative, 0 no-op)\n\
      \x20 consolidate                         run one consolidation cycle\n\
-     \x20 link <from> <to> --as <label> [--caption \"...\"] [--ord N]  add an edge (idempotent; ord 0 = append; labels: AttachedTo|RelatedTo|Supersedes|References)\n\
+     \x20 link <from> <to> --as <label> [--caption TEXT] [--ord N]  add an edge (idempotent; ord 0 = append; labels: AttachedTo|RelatedTo|Supersedes|References)\n\
      \x20 unlink <from> <to> --as <label> [--edge-id N]  remove one exact edge by id, or all labeled edges between the pair\n\
      \x20 links <id>                          list both directions of a node's edges with edge ids (use with unlink --edge-id)\n\
-     \x20 update <id> [--title ...] [--description ...] [--domain ...]  patch a node (description re-embeds an Artifact)\n\
+     \x20 update <id> [--title STR] [--description TEXT] [--domain SLUG]  patch a node (description re-embeds an Artifact)\n\
      \x20 forget engram|document|artifact <id> [--hard] [--delete-bytes] [--force]  default keeps bytes; --hard drops document chunks; bytes deleted only when the sha is unshared\n\
      \x20 setup                               create Engram vector index (dim from env EMBEDDING_DIM)\n\
      \x20 stats                               print memory stats as JSON\n\
@@ -857,8 +1072,8 @@ fn daemon_token() -> Option<String> {
 /// listens. Auth mirrors the server (`Authorization: Bearer` when set).
 async fn try_daemon(command: &Command) -> Option<i32> {
     let body = match command {
-        Command::Ingest { text, prev_id, seq_pos } => {
-            serde_json::json!({"command": "ingest", "text": text, "prev_id": prev_id, "seq_pos": seq_pos})
+        Command::Ingest { text, prev_id, seq_pos, document, at, attach } => {
+            serde_json::json!({"command": "ingest", "text": text, "prev_id": prev_id, "seq_pos": seq_pos, "document": document, "at": at, "attach": attach})
         }
         Command::Recall { query, limit, follow_seq, depth, dir } => {
             serde_json::json!({"command": "recall", "query": query, "limit": limit, "follow_seq": follow_seq, "depth": depth, "dir": dir})
@@ -886,6 +1101,15 @@ async fn try_daemon(command: &Command) -> Option<i32> {
                 ForgetKind::Artifact => "artifact",
             };
             serde_json::json!({"command": "forget", "kind": kind, "id": id, "hard": hard, "delete_bytes": delete_bytes, "force": force})
+        }
+        Command::DocumentCreate { title, description, domain, source_artifact } => {
+            serde_json::json!({"command": "document", "op": "create", "title": title, "description": description, "domain": domain, "source_artifact": source_artifact})
+        }
+        Command::DocumentInfo { id } => {
+            serde_json::json!({"command": "document", "op": "info", "id": id})
+        }
+        Command::DocumentForget { id, hard } => {
+            serde_json::json!({"command": "document", "op": "forget", "id": id, "hard": hard})
         }
         Command::Consolidate => serde_json::json!({"command": "consolidate", "aggressive": true}),
         Command::Setup => {
@@ -918,6 +1142,11 @@ async fn try_daemon(command: &Command) -> Option<i32> {
     let json: serde_json::Value = resp.json().await.ok()?;
     if json.get("ok").and_then(serde_json::Value::as_bool).unwrap_or(false) {
         match command {
+            Command::Ingest { document: Some(_), .. } => {
+                // A document chunk returns both the id and its position.
+                println!("{}", json.get("data").unwrap_or(&serde_json::Value::Null));
+                Some(0)
+            }
             Command::Ingest { .. } => {
                 println!("{}", json.get("data").and_then(|d| d.get("engram_id")).map_or(String::new(), ToString::to_string));
                 Some(0)
@@ -1323,6 +1552,9 @@ async fn run(argv: Vec<String>) -> i32 {
         | Command::Links { .. }
         | Command::Update { .. }
         | Command::Forget { .. }
+        | Command::DocumentCreate { .. }
+        | Command::DocumentInfo { .. }
+        | Command::DocumentForget { .. }
         | Command::Setup | Command::Consolidate | Command::Stats | Command::Status => {
             dispatch(command).await
         }
@@ -1362,6 +1594,9 @@ async fn dispatch(command: Command) -> i32 {
             | Command::Links { .. }
             | Command::Update { .. }
             | Command::Forget { .. }
+            | Command::DocumentCreate { .. }
+            | Command::DocumentInfo { .. }
+            | Command::DocumentForget { .. }
             | Command::Consolidate
             | Command::Stats
             | Command::Setup
@@ -1404,15 +1639,26 @@ async fn dispatch(command: Command) -> i32 {
         }
     };
     match command {
-        Command::Ingest { text, prev_id, seq_pos } => {
-            let out = if let Some(pid) = prev_id {
-                cli.ingest_sequential(&text, Some(pid), seq_pos).await
-            } else {
-                cli.ingest(&text).await
+        Command::Ingest { text, prev_id, seq_pos, document, at, attach } => {
+            // A document chunk carries its own position, so `--document` and
+            // `--seq` are mutually exclusive (rejected at parse time).
+            let out = match document {
+                Some(doc) => cli
+                    .ingest_chunk(&text, doc, at, &attach)
+                    .await
+                    .map(|(id, ord)| format!("{{\"engram_id\":{id},\"chunk_ord\":{ord}}}"))
+                    .map_err(|e| e.to_string()),
+                None => {
+                    let r = match prev_id {
+                        Some(pid) => cli.ingest_sequential(&text, Some(pid), seq_pos).await,
+                        None => cli.ingest(&text).await,
+                    };
+                    r.map(|id| id.to_string()).map_err(|e| e.to_string())
+                }
             };
             match out {
-                Ok(id) => {
-                    println!("{id}");
+                Ok(out) => {
+                    println!("{out}");
                     0
                 }
                 Err(error) => {
@@ -1421,6 +1667,53 @@ async fn dispatch(command: Command) -> i32 {
                 }
             }
         }
+        Command::DocumentCreate { title, description, domain, source_artifact } => {
+            match cli
+                .document_create(&title, &description, &domain, source_artifact)
+                .await
+            {
+                Ok(id) => {
+                    println!("{id}");
+                    0
+                }
+                Err(error) => {
+                    eprintln!("engram: error: document create failed: {error}");
+                    1
+                }
+            }
+        }
+        Command::DocumentInfo { id } => match cli.document_info(id).await {
+            Ok(info) => match serde_json::to_string(&info) {
+                Ok(json) => {
+                    println!("{json}");
+                    0
+                }
+                Err(error) => {
+                    eprintln!("engram: error: failed to encode document info: {error}");
+                    1
+                }
+            },
+            Err(error) => {
+                eprintln!("engram: error: document info failed: {error}");
+                1
+            }
+        },
+        Command::DocumentForget { id, hard } => match cli.document_forget(id, hard).await {
+            Ok(outcome) => match serde_json::to_string(&outcome) {
+                Ok(json) => {
+                    println!("{json}");
+                    0
+                }
+                Err(error) => {
+                    eprintln!("engram: error: failed to encode outcome: {error}");
+                    1
+                }
+            },
+            Err(error) => {
+                eprintln!("engram: error: document forget failed: {error}");
+                1
+            }
+        },
         Command::Recall { query, limit, follow_seq, depth, dir } => {
             if let Some(sid) = follow_seq {
                 match cli.follow_sequence(sid, depth, &dir).await {
@@ -1802,7 +2095,10 @@ mod tests {
             Command::Ingest {
                 text: "the sky is blue".to_string(),
                 prev_id: None,
-                seq_pos: None
+                seq_pos: None,
+                document: None,
+                at: None,
+                attach: Vec::new(),
             }
         );
     }

@@ -68,6 +68,58 @@ use mnemos_stimulation::StimulationEngine;
 use mnemos_storage::Storage;
 use std::collections::{BTreeMap, HashMap};
 
+/// Which domains a recall is allowed to surface.
+///
+/// Enforcement is on the candidate set BEFORE scoring/truncation: filtering
+/// after top-k silently returns fewer than `limit` rows when a foreign domain
+/// dominates the vector search's nearest neighbours.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecallScope {
+    /// Empty = no explicit request. Only `shared`/legacy rows are eligible.
+    pub domains: Vec<String>,
+    /// Explicit bridge: every domain is eligible.
+    pub cross_domain: bool,
+    /// Include reserved `shared` (default true).
+    pub include_shared: bool,
+}
+
+impl Default for RecallScope {
+    fn default() -> Self {
+        Self {
+            domains: Vec::new(),
+            cross_domain: false,
+            include_shared: true,
+        }
+    }
+}
+
+/// Domain eligibility test. Missing `domain` means a legacy row, treated as
+/// `shared` so pre-domain memories keep behaving exactly as before.
+#[must_use]
+pub fn in_scope(candidate_domain: Option<&str>, scope: &RecallScope) -> bool {
+    let d = candidate_domain.unwrap_or(mnemos_core::DOMAIN_SHARED);
+    if scope.cross_domain {
+        return true;
+    }
+    if scope.domains.iter().any(|s| s == d) {
+        return true;
+    }
+    if scope.include_shared && d == mnemos_core::DOMAIN_SHARED {
+        return true;
+    }
+    false
+}
+
+/// The single domain that defines the reward frame for a recall, when the
+/// request names exactly one domain without a cross-domain bridge.
+fn recall_domain_for(scope: &RecallScope) -> Option<&str> {
+    if scope.cross_domain || scope.domains.len() != 1 {
+        return None;
+    }
+    scope.domains.first().map(String::as_str)
+}
+
+
 /// Vector search over `Engram.embedding`, projecting every field
 /// [`compute_resonance`] needs plus `$id` / `$distance`.
 ///
@@ -323,6 +375,21 @@ fn get_order_state(engram_id: i64) {
         .returning(["engram"])
 }
 
+/// Whether a learned reward may shape this candidate. A reward learned in a
+/// different domain is neutral; legacy rows (no stored domain) and requests
+/// with no single recall domain keep today's behaviour.
+#[must_use]
+fn domain_reward_allowed(candidate_domain: Option<&str>, recall_domain: Option<&str>) -> bool {
+    match (candidate_domain, recall_domain) {
+        (Some(cd), Some(rd)) => {
+            cd == rd
+                || cd == mnemos_core::DOMAIN_SHARED
+                || rd == mnemos_core::DOMAIN_SHARED
+        }
+        _ => true,
+    }
+}
+
 /// Context gate in `[0, 1]` for a learned reward: cosine between the current
 /// query and the context the reward was recorded in.
 ///
@@ -358,6 +425,10 @@ fn reward_decay(reward_updated_at: &str, now_unix_secs: f64) -> f64 {
 ///   defaults to `1.0` (neutral).
 /// * `query_embedding` gates the learned per-engram reward by context
 ///   similarity (see [`reward_context_gate`]); pass `&[]` to disable gating.
+/// * `recall_domain` is the requested reward frame: a candidate learned in a
+///   different domain gets a neutral reward gate (`0.0`), so a negative
+///   reward in `medicine` cannot bury a memory in `cooking`. `None` keeps the
+///   legacy (ungated-by-domain) behaviour.
 /// * `contradiction_flag` halves the score (`* 0.5`), otherwise `* 1.0`.
 #[must_use]
 pub fn compute_resonance_with_alignment(
@@ -366,6 +437,7 @@ pub fn compute_resonance_with_alignment(
     now_unix_secs: f64,
     alignments: &[f64],
     query_embedding: &[f32],
+    recall_domain: Option<&str>,
 ) -> Vec<ResonanceResult> {
     let mut results: Vec<ResonanceResult> = candidates
         .iter()
@@ -393,7 +465,12 @@ pub fn compute_resonance_with_alignment(
             // Factor 6: learned per-engram reward, gated by context similarity
             // and decayed over time. Neutral at 0.0; bounded so one memory can
             // neither dominate nor be erased.
-            let gate = reward_context_gate(query_embedding, &c.reward_context);
+            let same_domain = domain_reward_allowed(c.domain.as_deref(), recall_domain);
+            let gate = if same_domain {
+                reward_context_gate(query_embedding, &c.reward_context)
+            } else {
+                0.0
+            };
             let decay = reward_decay(&c.reward_updated_at, now_unix_secs);
             let gated_reward = c.reward_score * gate * decay;
             let reward_factor = (1.0 + gated_reward).clamp(0.25, 4.0);
@@ -447,7 +524,7 @@ pub fn compute_resonance(
     now_unix_secs: f64,
 ) -> Vec<ResonanceResult> {
     let neutral = vec![1.0; candidates.len()];
-    compute_resonance_with_alignment(candidates, semantic_sims, now_unix_secs, &neutral, &[])
+    compute_resonance_with_alignment(candidates, semantic_sims, now_unix_secs, &neutral, &[], None)
 }
 
 /// Graph-derived identity alignment for one engram (doc 06, Factor 4 +
@@ -620,7 +697,6 @@ pub struct SequenceWalk {
 struct OrderState {
     head: Option<EngramId>,
     pos: Option<i64>,
-    ord: Option<i64>,
     document_id: Option<u64>,
     chunk_ord: Option<i64>,
     domain: Option<String>,
@@ -699,7 +775,6 @@ fn parse_order_state(row: &serde_json::Value) -> Option<OrderState> {
     Some(OrderState {
         head: json_optional_id(row.get("seq_head")),
         pos: json_optional_i64(row.get("seq_pos")),
-        ord: json_optional_i64(row.get("seq_ord")),
         document_id: json_optional_id(row.get("document_id")),
         chunk_ord: json_optional_i64(row.get("chunk_ord")),
         domain: json_optional_string(row.get("domain")),
@@ -1142,6 +1217,24 @@ impl RetrievalPipeline {
     /// Returns [`MnemosError`] when embedding, query building, the vector
     /// search, or candidate decoding fails.
     pub async fn recall(&mut self, query: &str, limit: usize) -> Result<Vec<ResonanceResult>> {
+        self.recall_scoped(query, limit, &RecallScope::default()).await
+    }
+
+    /// Domain-scoped recall. This is the enforcement path: the vector search
+    /// cannot take a predicate, so we over-fetch `limit * 4` candidates, drop
+    /// out-of-scope rows BEFORE scoring, then truncate to `limit`. The cost is
+    /// recorded as `recall.oversample` telemetry.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MnemosError`] when embedding, query building, the vector
+    /// search, or candidate decoding fails.
+    pub async fn recall_scoped(
+        &mut self,
+        query: &str,
+        limit: usize,
+        scope: &RecallScope,
+    ) -> Result<Vec<ResonanceResult>> {
         // Pick up a retrained model without restarting the daemon.
         self.maybe_reload_reranker();
         // Step 1: embed the query client-side (no server-side Embed()).
@@ -1162,8 +1255,10 @@ impl RetrievalPipeline {
         // the feedback-log feature for later reranker training.
         self.last_query_embedding.clone_from(&query_embedding);
 
-        // Step 2: vector search returns Engram nodes directly.
-        let fetch = i64::try_from(limit).unwrap_or(i64::MAX).max(0);
+        // Step 2: vector search returns Engram nodes directly. No predicate
+        // can be pushed into the vector index, so oversample and filter below.
+        let oversampled = limit.saturating_mul(4);
+        let fetch = i64::try_from(oversampled).unwrap_or(i64::MAX).max(0);
         let request = match search_engrams_full(query_embedding.clone(), fetch) {
             Ok(r) => r,
             Err(e) => {
@@ -1207,11 +1302,29 @@ impl RetrievalPipeline {
             }
         };
 
-        // Step 4: semantic similarities (1.0 - cosine distance).
+        // Step 4 (domain isolation): filter BEFORE scoring and BEFORE
+        // truncation. A foreign domain in the oversampled top-k must not
+        // consume any of the caller's `limit` slots.
+        let fetched = candidates.len();
+        let candidates: Vec<EngramCandidate> = candidates
+            .into_iter()
+            .filter(|c| in_scope(c.domain.as_deref(), scope))
+            .collect();
+        mnemos_telemetry::global().record(
+            "mnemos-retrieval",
+            "recall.oversample",
+            true,
+            &format!(
+                "requested={limit} fetched={fetched} in_scope={} factor=4",
+                candidates.len()
+            ),
+        );
+
+        // Step 5: semantic similarities (1.0 - cosine distance).
         let semantic_sims: Vec<f64> =
             candidates.iter().map(|c| 1.0 - c.distance).collect();
 
-        // Step 5: per-candidate identity alignment (graph-derived via the
+        // Step 6: per-candidate identity alignment (graph-derived via the
         // cognitive chain; best-effort neutral on failure) + resonance
         // scoring. Candidates are bounded by the seed limit (~30), so
         // sequential awaits are fine.
@@ -1228,6 +1341,7 @@ impl RetrievalPipeline {
             now_unix_secs,
             &alignments,
             &query_embedding,
+            recall_domain_for(scope),
         );
 
         // Step 6: optional learned reranker (shadow unless alpha > 0), then
@@ -1323,11 +1437,27 @@ impl RetrievalPipeline {
     ///
     /// Best-effort: neighbor fetch failures are skipped via telemetry.
     pub async fn recall_stimulated(&mut self, query: &str, limit: usize) -> Result<Vec<ResonanceResult>> {
+        self.recall_stimulated_scoped(query, limit, &RecallScope::default())
+            .await
+    }
+
+    /// Domain-scoped spreading-activation recall. Wave-discovered engrams
+    /// must clear the same scope as seeds, otherwise an edge from a seed into
+    /// a foreign domain reintroduces the leakage this WP removes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MnemosError`] when the seed recall fails.
+    pub async fn recall_stimulated_scoped(
+        &mut self,
+        query: &str,
+        limit: usize,
+        scope: &RecallScope,
+    ) -> Result<Vec<ResonanceResult>> {
         // Pick up a retrained model without restarting the daemon.
         self.maybe_reload_reranker();
-        // Seed phase: reuse recall but avoid double activation bump by calling internal helper.
-        // For simplicity, call recall and then do one spreading wave from its top results.
-        let mut seed_results = self.recall(query, limit).await?;
+        // Seed phase: reuse scoped recall but avoid double activation bump.
+        let mut seed_results = self.recall_scoped(query, limit, scope).await?;
         if seed_results.is_empty() || self.stimulation.config().max_iterations == 0 {
             return Ok(seed_results);
         }
@@ -1442,6 +1572,10 @@ impl RetrievalPipeline {
                 wave_skipped += 1;
                 continue;
             };
+            if !in_scope(candidate.domain.as_deref(), scope) {
+                wave_skipped += 1;
+                continue;
+            }
             let identity_alignment = identity_alignment_for(&self.storage, *id).await;
             let contradiction_factor = if candidate.contradiction_flag {
                 0.5
@@ -1451,7 +1585,13 @@ impl RetrievalPipeline {
             let engram_ts = mnemos_core::parse_timestamp_rfc3339(&candidate.timestamp);
             let days_elapsed = (now_unix_secs - engram_ts) / 86400.0;
             let recency = (-candidate.decay_rate * days_elapsed).exp().max(0.01);
-            let gate = reward_context_gate(&self.last_query_embedding, &candidate.reward_context);
+            let same_domain =
+                domain_reward_allowed(candidate.domain.as_deref(), recall_domain_for(scope));
+            let gate = if same_domain {
+                reward_context_gate(&self.last_query_embedding, &candidate.reward_context)
+            } else {
+                0.0
+            };
             let decay = reward_decay(&candidate.reward_updated_at, now_unix_secs);
             let reward_factor =
                 (1.0 + candidate.reward_score * gate * decay).clamp(0.25, 4.0);
@@ -2003,7 +2143,8 @@ mod tests {
     fn high_alignment_wins_semantic_tie() {
         let candidates = vec![candidate(1, 0.2, false), candidate(2, 0.2, false)];
         let sims = vec![0.8, 0.8];
-        let results = compute_resonance_with_alignment(&candidates, &sims, NOW, &[0.2, 0.9], &[]);
+        let results =
+            compute_resonance_with_alignment(&candidates, &sims, NOW, &[0.2, 0.9], &[], None);
         assert_eq!(results.len(), 2);
         // Same semantics/recency/emotion: the aligned engram scores higher.
         assert_eq!(results[0].engram_id, 2);
@@ -2016,10 +2157,101 @@ mod tests {
     fn empty_alignments_default_to_neutral() {
         let candidates = vec![candidate(1, 0.2, false)];
         let sims = vec![0.8];
-        let aligned = compute_resonance_with_alignment(&candidates, &sims, NOW, &[], &[]);
+        let aligned = compute_resonance_with_alignment(&candidates, &sims, NOW, &[], &[], None);
         let neutral = compute_resonance(&candidates, &sims, NOW);
         assert!((aligned[0].identity_alignment - 1.0).abs() < 1e-12);
         assert!((aligned[0].resonance_score - neutral[0].resonance_score).abs() < 1e-12);
+    }
+
+    #[test]
+    fn recall_scope_in_scope_rules() {
+        let default = RecallScope::default();
+        assert!(in_scope(None, &default), "legacy rows act as shared");
+        assert!(in_scope(Some(mnemos_core::DOMAIN_SHARED), &default));
+        assert!(!in_scope(Some("medicine"), &default));
+        assert!(!in_scope(Some(mnemos_core::DOMAIN_UNSORTED), &default));
+        assert!(in_scope(
+            Some("medicine"),
+            &RecallScope {
+                domains: vec!["medicine".to_string()],
+                ..RecallScope::default()
+            }
+        ));
+        // An explicit `unsorted` request is the documented exception.
+        assert!(in_scope(
+            Some(mnemos_core::DOMAIN_UNSORTED),
+            &RecallScope {
+                domains: vec![mnemos_core::DOMAIN_UNSORTED.to_string()],
+                ..RecallScope::default()
+            }
+        ));
+        let bridged = RecallScope {
+            cross_domain: true,
+            ..RecallScope::default()
+        };
+        assert!(in_scope(Some("medicine"), &bridged));
+        assert!(in_scope(Some(mnemos_core::DOMAIN_UNSORTED), &bridged));
+        let no_shared = RecallScope {
+            include_shared: false,
+            ..RecallScope::default()
+        };
+        assert!(!in_scope(None, &no_shared));
+    }
+
+    #[test]
+    fn cross_domain_reward_cannot_bury_another_domain() {
+        let embedding = vec![1.0, 0.0];
+        let foreign = EngramCandidate {
+            id: 1,
+            domain: Some("medicine".to_string()),
+            reward_score: -1.0,
+            reward_context: embedding.clone(),
+            reward_updated_at: chrono::Utc::now().to_rfc3339(),
+            ..candidate(1, 0.1, false)
+        };
+        let home = EngramCandidate {
+            id: 2,
+            domain: Some("cooking".to_string()),
+            ..candidate(2, 0.2, false)
+        };
+        let sims = [0.9, 0.8];
+        let scoped = compute_resonance_with_alignment(
+            &[foreign.clone(), home.clone()],
+            &sims,
+            NOW,
+            &[1.0, 1.0],
+            &embedding,
+            Some("cooking"),
+        );
+        let alone = compute_resonance_with_alignment(
+            std::slice::from_ref(&home),
+            std::slice::from_ref(&sims[1]),
+            NOW,
+            &[1.0],
+            &embedding,
+            Some("cooking"),
+        );
+        let mixed_home = scoped.iter().find(|r| r.engram_id == 2).expect("home row");
+        assert_eq!(
+            mixed_home.resonance_score.to_bits(),
+            alone[0].resonance_score.to_bits(),
+            "a foreign negative reward changed the home ranking"
+        );
+        assert_eq!(mixed_home.reward_factor, 1.0);
+        let foreign_row = scoped.iter().find(|r| r.engram_id == 1).expect("foreign row");
+        assert_eq!(foreign_row.reward_factor, 1.0, "gate must be neutral");
+        let ungated = compute_resonance_with_alignment(
+            &[foreign],
+            &[0.9],
+            NOW,
+            &[1.0],
+            &embedding,
+            None,
+        );
+        assert!(
+            ungated[0].reward_factor < 1.0,
+            "legacy/no-scope path keeps today's reward behaviour"
+        );
     }
 
     #[test]
@@ -2154,7 +2386,6 @@ mod tests {
         let state = parse_order_state(&row).expect("row has an id sentinel absorbed");
         assert_eq!(state.head, None);
         assert_eq!(state.pos, Some(0));
-        assert_eq!(state.ord, Some(42));
         assert_eq!(state.document_id, None);
         assert_eq!(state.chunk_ord, Some(0));
         assert_eq!(state.domain, None);
