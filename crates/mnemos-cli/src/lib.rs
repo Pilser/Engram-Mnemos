@@ -110,30 +110,126 @@ fn connect_defines_edge(concept_id: i64, identity_id: i64) {
         .returning(["edge"])
 }
 
-/// Build the vector-index request for `Engram.embedding` in plain Rust.
+/// Schema version written into the index stamp by `mnemos-app`.
+///
+/// Bump when the index set in [`index_specs`] changes so first boot re-runs
+/// setup (which is idempotent server-side).
+pub const INDEX_VERSION: u32 = 2;
+
+/// Outcome of [`Cli::ensure_indexes`], exposed so `setup`/`status` can show
+/// what actually changed without querying the database.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct IndexReport {
+    /// Index schema version that was applied.
+    pub version: u32,
+    /// Names (`Label.property`) the server reported as newly created.
+    pub created: Vec<String>,
+    /// Names the server reported as already present.
+    pub present: Vec<String>,
+}
+
+/// Current UTC time in RFC 3339 form.
+///
+/// Lives here because `chrono` is already a dependency of this crate; keeping
+/// the stamp writer in `mnemos-app` dependency-free avoids adding a new dep.
+#[must_use]
+pub fn rfc3339_now() -> String {
+    chrono::Utc::now().to_rfc3339()
+}
+
+/// Build one index-creation request in plain Rust.
 ///
 /// The `#[query]` macro is deliberately NOT used here: its codegen only
-/// accepts `bool/i64/f64/String/Vec` params and has no `NonZeroUsize`
-/// conversion, while the index dimension is a runtime value from env
-/// (`LlmConfig::embedding_dim`). `QueryRequest::write` + `set_query_name`
-/// produce the identical request shape. Idempotent server-side
-/// (`create_index_if_not_exists`).
-fn create_engram_vector_index_request(
-    dim: std::num::NonZeroUsize,
-) -> helix_db::QueryRequest {
-    let batch = write_batch().var_as(
-        "index",
-        g().create_vector_index_nodes(
-            "Engram",
-            "embedding",
-            dim,
-            VectorDistanceMetric::Cosine,
-            None::<&str>,
-        ),
-    ).returning(["index"]);
+/// accepts `bool/i64/f64/String/Vec` params and has no `IndexSpec` /
+/// `NonZeroUsize` conversion, while the index dimension is a runtime value
+/// from env (`LlmConfig::embedding_dim`). `QueryRequest::write` +
+/// `set_query_name` produce the identical request shape. Idempotent
+/// server-side (`create_index_if_not_exists`).
+fn create_index_request(spec: IndexSpec, name: &'static str) -> helix_db::QueryRequest {
+    let batch = write_batch()
+        .var_as("index", g().create_index_if_not_exists(spec))
+        .returning(["index"]);
     let mut request = helix_db::QueryRequest::write(batch);
-    request.set_query_name("create_engram_vector_index");
+    request.set_query_name(name);
     request
+}
+
+/// Every index the engine needs, in the documented order.
+///
+/// `Concept.name` and `Concept.domain` are deliberately two single-property
+/// equality indexes: this SDK has no composite index.
+fn index_specs(dim: std::num::NonZeroUsize) -> Vec<(IndexSpec, &'static str)> {
+    vec![
+        (
+            IndexSpec::node_vector(
+                "Engram",
+                "embedding",
+                dim,
+                VectorDistanceMetric::Cosine,
+                None::<&str>,
+            ),
+            "Engram.embedding",
+        ),
+        (
+            IndexSpec::node_equality("Engram", "domain"),
+            "Engram.domain",
+        ),
+        (
+            IndexSpec::node_equality("Engram", "document_id"),
+            "Engram.document_id",
+        ),
+        (
+            IndexSpec::node_equality("Engram", "seq_ord"),
+            "Engram.seq_ord",
+        ),
+        (
+            IndexSpec::node_vector(
+                "Artifact",
+                "embedding",
+                dim,
+                VectorDistanceMetric::Cosine,
+                None::<&str>,
+            ),
+            "Artifact.embedding",
+        ),
+        (
+            IndexSpec::node_text("Artifact", "description", None::<&str>),
+            "Artifact.description",
+        ),
+        (
+            IndexSpec::node_equality("Artifact", "sha256"),
+            "Artifact.sha256",
+        ),
+        (
+            IndexSpec::node_equality("Artifact", "domain"),
+            "Artifact.domain",
+        ),
+        (IndexSpec::node_equality("Concept", "name"), "Concept.name"),
+        (
+            IndexSpec::node_equality("Concept", "domain"),
+            "Concept.domain",
+        ),
+    ]
+}
+
+/// Whether one index call converged on an index that was already active.
+///
+/// Unknown response shapes are counted as `created`: the call succeeded and
+/// this only affects the human-readable report, never correctness.
+fn index_was_present(response: &serde_json::Value) -> bool {
+    let receipt = response.get("index").unwrap_or(response);
+    let receipt = match receipt {
+        serde_json::Value::Array(items) => items.first().unwrap_or(receipt),
+        other => other,
+    };
+    match serde_json::from_value::<helix_db::IndexDdlReceipt>(receipt.clone()) {
+        Ok(helix_db::IndexDdlReceipt::AlreadyActive { .. }) => true,
+        Ok(_) => false,
+        Err(_) => receipt
+            .get("kind")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|kind| kind == "already_active"),
+    }
 }
 
 /// Unified CLI facade over all memory pipelines.
@@ -632,38 +728,141 @@ impl Cli {
         Ok(())
     }
 
-    /// Create the vector index on `Engram.embedding` (one-time setup).
+    /// Create all ten indexes the engine needs (one-time / upgrade setup).
     ///
-    /// Idempotent (`create_index_if_not_exists`). `dimension` must match the
-    /// stored vectors exactly — it comes from env (`LlmConfig::embedding_dim`),
-    /// never from a CLI flag. Any positive dimension works.
+    /// Idempotent server-side (`create_index_if_not_exists`). Requests are
+    /// sent sequentially because this SDK has no batch-wide index call. A
+    /// vector-index failure is fatal — recall cannot work without it — while
+    /// other failures are collected so the remaining indexes still get a
+    /// chance to be created.
     ///
     /// # Errors
     ///
-    /// Returns [`MnemosError::Storage`] when `dimension` is 0, or the
-    /// `HelixDB` request fails.
+    /// Returns [`MnemosError::Storage`] naming the failed index when a vector
+    /// index fails, or listing every non-vector index that failed.
+    pub async fn ensure_indexes(&self, dim: std::num::NonZeroUsize) -> Result<IndexReport> {
+        let start = std::time::Instant::now();
+        let mut report = IndexReport {
+            version: INDEX_VERSION,
+            created: Vec::new(),
+            present: Vec::new(),
+        };
+        let mut failures: Vec<String> = Vec::new();
+
+        for (spec, name) in index_specs(dim) {
+            let is_vector = matches!(&spec, IndexSpec::NodeVector { .. });
+            let request = create_index_request(spec, name);
+            let response: serde_json::Value = match self
+                .storage
+                .client()
+                .query(request)
+                .send()
+                .await
+            {
+                Ok(response) => response,
+                Err(error) => {
+                    let detail = format!("{name}: {error}");
+                    if is_vector {
+                        let ms = start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+                        mnemos_telemetry::global().record_with_latency(
+                            "mnemos-cli",
+                            "ensure_indexes",
+                            false,
+                            &detail,
+                            ms,
+                        );
+                        return Err(MnemosError::Storage(format!(
+                            "index setup failed for {detail}; recall cannot work without the vector index"
+                        )));
+                    }
+                    failures.push(detail);
+                    continue;
+                }
+            };
+            if index_was_present(&response) {
+                report.present.push(name.to_string());
+            } else {
+                report.created.push(name.to_string());
+            }
+        }
+
+        let ms = start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+        if failures.is_empty() {
+            mnemos_telemetry::global().record_with_latency(
+                "mnemos-cli",
+                "ensure_indexes",
+                true,
+                &format!("dim={dim}"),
+                ms,
+            );
+            Ok(report)
+        } else {
+            let detail = failures.join("; ");
+            mnemos_telemetry::global().record_with_latency(
+                "mnemos-cli",
+                "ensure_indexes",
+                false,
+                &detail,
+                ms,
+            );
+            Err(MnemosError::Storage(format!(
+                "index setup failed for: {detail}"
+            )))
+        }
+    }
+
+    /// Thin wrapper around [`Cli::ensure_indexes`], kept for the `/setup`
+    /// HTTP route and the `engram setup` command.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MnemosError::Storage`] when `dimension` is 0 or index setup
+    /// fails.
     pub async fn setup_vector_index(&self, dimension: usize) -> Result<String> {
         let start = std::time::Instant::now();
-        let dim = std::num::NonZeroUsize::new(dimension).ok_or_else(|| {
-            MnemosError::Storage(format!("dimension must be > 0: {dimension}"))
-        })?;
-        let request = create_engram_vector_index_request(dim);
-        let response: serde_json::Value = self
-            .storage
-            .client()
-            .query(request)
-            .send()
-            .await
-            .map_err(|e| MnemosError::Storage(e.to_string()))?;
-        let ms = start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
-        mnemos_telemetry::global().record_with_latency(
-            "mnemos-cli",
-            "setup_vector_index",
-            true,
-            &format!("dimension={dimension}"),
-            ms,
-        );
-        Ok(format!("vector index on Engram.embedding (dim {dimension}): {response}"))
+        let dim = match std::num::NonZeroUsize::new(dimension) {
+            Some(dim) => dim,
+            None => {
+                let error = format!("dimension must be > 0: {dimension}");
+                mnemos_telemetry::global().record_with_latency(
+                    "mnemos-cli",
+                    "setup_vector_index",
+                    false,
+                    &error,
+                    0,
+                );
+                return Err(MnemosError::Storage(error));
+            }
+        };
+        match self.ensure_indexes(dim).await {
+            Ok(report) => {
+                let ms = start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+                mnemos_telemetry::global().record_with_latency(
+                    "mnemos-cli",
+                    "setup_vector_index",
+                    true,
+                    &format!("dimension={dimension}"),
+                    ms,
+                );
+                Ok(format!(
+                    "indexes v{} (dim {dimension}): created=[{}] present=[{}]",
+                    report.version,
+                    report.created.join(", "),
+                    report.present.join(", "),
+                ))
+            }
+            Err(error) => {
+                let ms = start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+                mnemos_telemetry::global().record_with_latency(
+                    "mnemos-cli",
+                    "setup_vector_index",
+                    false,
+                    &error.to_string(),
+                    ms,
+                );
+                Err(error)
+            }
+        }
     }
 
     /// Aggregate node counts via the single [`get_memory_stats`] query
@@ -876,6 +1075,60 @@ mod tests {
             request.request_type(),
             helix_db::QueryRequestType::Read
         ));
+    }
+
+    #[test]
+    fn ten_index_specs_are_ordered_and_unique() {
+        let dim = std::num::NonZeroUsize::new(384).expect("384 is nonzero");
+        let specs = index_specs(dim);
+        let names: Vec<&'static str> = specs.iter().map(|(_, name)| *name).collect();
+        assert_eq!(
+            names,
+            vec![
+                "Engram.embedding",
+                "Engram.domain",
+                "Engram.document_id",
+                "Engram.seq_ord",
+                "Artifact.embedding",
+                "Artifact.description",
+                "Artifact.sha256",
+                "Artifact.domain",
+                "Concept.name",
+                "Concept.domain",
+            ]
+        );
+        assert_eq!(names.len(), 10);
+        let mut seen = std::collections::HashSet::new();
+        for name in names {
+            assert!(seen.insert(name), "duplicate index name: {name}");
+        }
+        let vector_count = specs
+            .iter()
+            .filter(|(spec, _)| matches!(spec, IndexSpec::NodeVector { .. }))
+            .count();
+        assert_eq!(vector_count, 2);
+    }
+
+    #[test]
+    fn create_index_request_builds_named_write_request() {
+        let dim = std::num::NonZeroUsize::new(384).expect("384 is nonzero");
+        for (spec, name) in index_specs(dim) {
+            let request = create_index_request(spec, name);
+            assert_eq!(request.query_name(), Some(name));
+            assert!(matches!(
+                request.request_type(),
+                helix_db::QueryRequestType::Write
+            ));
+        }
+    }
+
+    #[test]
+    fn index_was_present_reads_ddl_receipt() {
+        let active = json!({"index": {"kind": "already_active", "index_id": "1", "generation": "1"}});
+        assert!(index_was_present(&active));
+        let accepted = json!({"index": {"kind": "accepted", "operation_id": "07070707-0707-0707-0707-070707070707", "index_id": "1", "generation": "1"}});
+        assert!(!index_was_present(&accepted));
+        assert!(!index_was_present(&json!({"index": {"unknown": true}})));
     }
 
     #[test]
