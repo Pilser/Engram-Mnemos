@@ -2,7 +2,7 @@
 description: Implements one scoped task in this repo. Writes code; never builds.
 mode: subagent
 model: opencode/hy4-flash-free
-steps: 40
+steps: 90
 permissions:
   - action: edit
     resource: "*"

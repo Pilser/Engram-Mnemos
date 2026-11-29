@@ -9,7 +9,9 @@
 
 use std::sync::Arc;
 
-use mnemos_cli::{Cli, INDEX_VERSION};
+use mnemos_cli::{
+    Cli, ForgetOptions, ForgetTarget, INDEX_VERSION, UpdatePatch, UpdateTarget, link_labels,
+};
 use mnemos_concept_extractor::LlmConceptExtractor;
 use mnemos_consolidation::ConsolidationPipeline;
 use mnemos_contradiction::ContradictionDetector;
@@ -44,6 +46,14 @@ fn load_env_files() {
 /// Default result count for `engram recall` when `--limit` is omitted.
 pub const DEFAULT_RECALL_LIMIT: usize = 5;
 
+/// Which object `engram forget` removes (first positional after the verb).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForgetKind {
+    Engram,
+    Document,
+    Artifact,
+}
+
 /// Parsed subcommand. [`parse_args`] is the only pure, unit-testable piece
 /// of the binary; everything else performs I/O.
 #[derive(Debug, PartialEq)]
@@ -68,6 +78,41 @@ pub enum Command {
         score: f64,
         attributions: Vec<f64>,
         recall_id: Option<u64>,
+    },
+    /// `link <from> <to> --as <label> [--caption "..."] [--ord N]` — add one edge (idempotent).
+    Link {
+        from: u64,
+        to: u64,
+        label: String,
+        caption: String,
+        /// `0` means "append": max existing ord for this source + label, plus 1.
+        ord: i64,
+    },
+    /// `unlink <from> <to> --as <label> [--edge-id N]` — remove one or all labeled edges.
+    Unlink {
+        from: u64,
+        to: u64,
+        label: String,
+        edge_id: Option<u64>,
+    },
+    /// `links <id>` — list both directions of a node's edges with their ids.
+    Links {
+        id: u64,
+    },
+    /// `update <id> [--title ...] [--description ...] [--domain ...]` — patch one node.
+    Update {
+        id: u64,
+        title: Option<String>,
+        description: Option<String>,
+        domain: Option<String>,
+    },
+    /// `forget engram|document|artifact <id> [--hard] [--delete-bytes] [--force]`.
+    Forget {
+        kind: ForgetKind,
+        id: u64,
+        hard: bool,
+        delete_bytes: bool,
+        force: bool,
     },
     /// `consolidate` — run one consolidation ("sleep") cycle.
     Consolidate,
@@ -112,6 +157,11 @@ pub fn parse_args(argv: &[String]) -> Command {
         "ingest" => parse_ingest(&rest),
         "recall" => parse_recall(&rest),
         "reward" => parse_reward(&rest),
+        "link" => parse_link(&rest),
+        "unlink" => parse_unlink(&rest),
+        "links" => parse_links(&rest),
+        "update" => parse_update(&rest),
+        "forget" => parse_forget(&rest),
         "consolidate" => Command::Consolidate,
         "setup" => parse_setup(&rest),
         "stats" => Command::Stats,
@@ -343,6 +393,282 @@ fn parse_reward(rest: &[&str]) -> Command {
     }
 }
 
+/// Validate an `--as <label>` value against the writable edge labels.
+fn parse_edge_label(label: &str) -> std::result::Result<&'static str, String> {
+    link_labels()
+        .iter()
+        .copied()
+        .find(|valid| *valid == label)
+        .ok_or_else(|| {
+            format!(
+                "unknown edge label {label:?}; valid labels: {}",
+                link_labels().join(", ")
+            )
+        })
+}
+
+/// Parse the tail of `link <from> <to> --as <label> [--caption "..."] [--ord N]`.
+fn parse_link(rest: &[&str]) -> Command {
+    let mut positional: Vec<&str> = Vec::new();
+    let mut label: Option<&str> = None;
+    let mut caption = String::new();
+    let mut ord = 0_i64;
+    let mut i = 0;
+    while i < rest.len() {
+        let word = rest[i];
+        if word == "--as" {
+            i += 1;
+            let Some(value) = rest.get(i) else {
+                return Command::Invalid {
+                    message: "--as needs a label: engram link <from> <to> --as <label>".to_string(),
+                };
+            };
+            label = Some(*value);
+        } else if let Some(value) = word.strip_prefix("--as=") {
+            label = Some(value);
+        } else if word == "--caption" {
+            i += 1;
+            let Some(value) = rest.get(i) else {
+                return Command::Invalid {
+                    message: "--caption needs a value: engram link <from> <to> --as <label> [--caption \"...\"]".to_string(),
+                };
+            };
+            caption = (*value).to_string();
+        } else if let Some(value) = word.strip_prefix("--caption=") {
+            caption = value.to_string();
+        } else if word == "--ord" {
+            i += 1;
+            let Some(value) = rest.get(i).and_then(|s| s.parse::<i64>().ok()) else {
+                return Command::Invalid {
+                    message: "--ord needs a number: engram link <from> <to> --as <label> [--ord N]"
+                        .to_string(),
+                };
+            };
+            ord = value;
+        } else if let Some(value) = word.strip_prefix("--ord=") {
+            let Ok(value) = value.parse::<i64>() else {
+                return Command::Invalid {
+                    message: "--ord needs a number: engram link <from> <to> --as <label> [--ord N]"
+                        .to_string(),
+                };
+            };
+            ord = value;
+        } else {
+            positional.push(word);
+        }
+        i += 1;
+    }
+    if positional.len() != 2 {
+        return Command::Invalid {
+            message: "link needs <from> <to>: engram link <from> <to> --as <label> [--caption \"...\"] [--ord N]".to_string(),
+        };
+    }
+    let Some(from) = positional[0].parse::<u64>().ok() else {
+        return Command::Invalid {
+            message: format!("link from id is not a number: {:?}", positional[0]),
+        };
+    };
+    let Some(to) = positional[1].parse::<u64>().ok() else {
+        return Command::Invalid {
+            message: format!("link to id is not a number: {:?}", positional[1]),
+        };
+    };
+    let Some(raw_label) = label else {
+        return Command::Invalid {
+            message: format!(
+                "link needs --as <label>; valid labels: {}",
+                link_labels().join(", ")
+            ),
+        };
+    };
+    let label = match parse_edge_label(raw_label) {
+        Ok(label) => label,
+        Err(message) => return Command::Invalid { message },
+    };
+    Command::Link {
+        from,
+        to,
+        label: label.to_string(),
+        caption,
+        ord,
+    }
+}
+
+/// Parse the tail of `unlink <from> <to> --as <label> [--edge-id N]`.
+fn parse_unlink(rest: &[&str]) -> Command {
+    let mut positional: Vec<&str> = Vec::new();
+    let mut label: Option<&str> = None;
+    let mut edge_id: Option<u64> = None;
+    let mut i = 0;
+    while i < rest.len() {
+        let word = rest[i];
+        if word == "--as" {
+            i += 1;
+            let Some(value) = rest.get(i) else {
+                return Command::Invalid {
+                    message: "--as needs a label: engram unlink <from> <to> --as <label>".to_string(),
+                };
+            };
+            label = Some(*value);
+        } else if let Some(value) = word.strip_prefix("--as=") {
+            label = Some(value);
+        } else if word == "--edge-id" {
+            i += 1;
+            let Some(value) = rest.get(i).and_then(|s| s.parse::<u64>().ok()) else {
+                return Command::Invalid {
+                    message: "--edge-id needs a number: engram unlink <from> <to> --as <label> [--edge-id N]".to_string(),
+                };
+            };
+            edge_id = Some(value);
+        } else if let Some(value) = word.strip_prefix("--edge-id=") {
+            let Ok(value) = value.parse::<u64>() else {
+                return Command::Invalid {
+                    message: "--edge-id needs a number: engram unlink <from> <to> --as <label> [--edge-id N]".to_string(),
+                };
+            };
+            edge_id = Some(value);
+        } else {
+            positional.push(word);
+        }
+        i += 1;
+    }
+    if positional.len() != 2 {
+        return Command::Invalid {
+            message: "unlink needs <from> <to>: engram unlink <from> <to> --as <label> [--edge-id N]".to_string(),
+        };
+    }
+    let Some(from) = positional[0].parse::<u64>().ok() else {
+        return Command::Invalid {
+            message: format!("unlink from id is not a number: {:?}", positional[0]),
+        };
+    };
+    let Some(to) = positional[1].parse::<u64>().ok() else {
+        return Command::Invalid {
+            message: format!("unlink to id is not a number: {:?}", positional[1]),
+        };
+    };
+    let Some(raw_label) = label else {
+        return Command::Invalid {
+            message: format!(
+                "unlink needs --as <label>; valid labels: {}",
+                link_labels().join(", ")
+            ),
+        };
+    };
+    let label = match parse_edge_label(raw_label) {
+        Ok(label) => label,
+        Err(message) => return Command::Invalid { message },
+    };
+    Command::Unlink {
+        from,
+        to,
+        label: label.to_string(),
+        edge_id,
+    }
+}
+
+/// Parse `links <id>`.
+fn parse_links(rest: &[&str]) -> Command {
+    if rest.len() != 1 {
+        return Command::Invalid {
+            message: "links needs one id: engram links <id>".to_string(),
+        };
+    }
+    let Ok(id) = rest[0].parse::<u64>() else {
+        return Command::Invalid {
+            message: format!("links id is not a number: {:?}", rest[0]),
+        };
+    };
+    Command::Links { id }
+}
+
+/// Parse the tail of `update <id> [--title ...] [--description ...] [--domain ...]`.
+fn parse_update(rest: &[&str]) -> Command {
+    let Some(id) = rest.first().and_then(|s| s.parse::<u64>().ok()) else {
+        return Command::Invalid {
+            message: "update needs an id: engram update <id> [--title ...] [--description ...] [--domain ...]".to_string(),
+        };
+    };
+    let mut title: Option<String> = None;
+    let mut description: Option<String> = None;
+    let mut domain: Option<String> = None;
+    let mut i = 1;
+    while i < rest.len() {
+        let word = rest[i];
+        let (slot, flag) = if word == "--title" {
+            (&mut title, "--title")
+        } else if word == "--description" {
+            (&mut description, "--description")
+        } else if word == "--domain" {
+            (&mut domain, "--domain")
+        } else {
+            return Command::Invalid {
+                message: format!("unknown update option {word:?}: engram update <id> [--title ...] [--description ...] [--domain ...]"),
+            };
+        };
+        i += 1;
+        let Some(value) = rest.get(i) else {
+            return Command::Invalid {
+                message: format!("{flag} needs a value"),
+            };
+        };
+        *slot = Some((*value).to_string());
+        i += 1;
+    }
+    Command::Update {
+        id,
+        title,
+        description,
+        domain,
+    }
+}
+
+/// Parse the tail of `forget engram|document|artifact <id> [flags]`.
+fn parse_forget(rest: &[&str]) -> Command {
+    let Some(kind_word) = rest.first() else {
+        return Command::Invalid {
+            message: "forget needs a kind: engram forget engram|document|artifact <id> [--hard] [--delete-bytes] [--force]".to_string(),
+        };
+    };
+    let kind = match *kind_word {
+        "engram" => ForgetKind::Engram,
+        "document" => ForgetKind::Document,
+        "artifact" => ForgetKind::Artifact,
+        other => {
+            return Command::Invalid {
+                message: format!("unknown forget kind {other:?}; expected engram|document|artifact"),
+            };
+        }
+    };
+    let Some(id) = rest.get(1).and_then(|s| s.parse::<u64>().ok()) else {
+        return Command::Invalid {
+            message: format!("forget needs an id after {kind_word:?}"),
+        };
+    };
+    let mut hard = false;
+    let mut delete_bytes = false;
+    let mut force = false;
+    for word in &rest[2..] {
+        match *word {
+            "--hard" => hard = true,
+            "--delete-bytes" => delete_bytes = true,
+            "--force" => force = true,
+            other => {
+                return Command::Invalid {
+                    message: format!("unknown forget option {other:?}: [--hard] [--delete-bytes] [--force]"),
+                };
+            }
+        }
+    }
+    Command::Forget {
+        kind,
+        id,
+        hard,
+        delete_bytes,
+        force,
+    }
+}
+
 /// Parse `setup` (no args — dimension comes from env `EMBEDDING_DIM`).
 fn parse_setup(rest: &[&str]) -> Command {
     if rest.is_empty() {
@@ -365,6 +691,11 @@ fn usage() -> &'static str {
      \x20   optionally walk chain: --follow-seq <id> start from engram <id> (ignore query), --depth N steps (default 10), --dir up|down|both (default down) to traverse TemporalSequence\n\
      \x20 reward <score -1.0 to 1.0> [--recall-id N | attributions csv]  reward a recall based on relevancy of recalled memories so memory learns (edge weights via Adam) — must reward each recall (1.0 relevant positive, -1.0 irrelevant negative, 0 no-op)\n\
      \x20 consolidate                         run one consolidation cycle\n\
+     \x20 link <from> <to> --as <label> [--caption \"...\"] [--ord N]  add an edge (idempotent; ord 0 = append)\n\
+     \x20 unlink <from> <to> --as <label> [--edge-id N]  remove one or all labeled edges\n\
+     \x20 links <id>                          list both directions of a node's edges with ids\n\
+     \x20 update <id> [--title ...] [--description ...] [--domain ...]  patch a node\n\
+     \x20 forget engram|document|artifact <id> [--hard] [--delete-bytes] [--force]  delete (bytes only on explicit opt-in)\n\
      \x20 stats                               print memory stats as JSON\n\
      \x20 status                              check embedding + LLM reachability, memory stats, and learning state (model seed|local, feedback reward_events, alpha, shadow|active)"
 }
@@ -381,6 +712,11 @@ fn usage_all() -> &'static str {
      \x20   optionally walk chain: --follow-seq <id> start from <id> (ignore query), --depth N steps (default 10), --dir up|down|both (default down) to traverse TemporalSequence\n\
      \x20 reward <score -1.0 to 1.0> [--recall-id N | attributions csv]  reward a recall based on relevancy of recalled memories so memory learns (edge weights via Adam) — must reward each recall (1.0 relevant positive, -1.0 irrelevant negative, 0 no-op)\n\
      \x20 consolidate                         run one consolidation cycle\n\
+     \x20 link <from> <to> --as <label> [--caption \"...\"] [--ord N]  add an edge (idempotent; ord 0 = append; labels: AttachedTo|RelatedTo|Supersedes|References)\n\
+     \x20 unlink <from> <to> --as <label> [--edge-id N]  remove one exact edge by id, or all labeled edges between the pair\n\
+     \x20 links <id>                          list both directions of a node's edges with edge ids (use with unlink --edge-id)\n\
+     \x20 update <id> [--title ...] [--description ...] [--domain ...]  patch a node (description re-embeds an Artifact)\n\
+     \x20 forget engram|document|artifact <id> [--hard] [--delete-bytes] [--force]  default keeps bytes; --hard drops document chunks; bytes deleted only when the sha is unshared\n\
      \x20 setup                               create Engram vector index (dim from env EMBEDDING_DIM)\n\
      \x20 stats                               print memory stats as JSON\n\
      \x20 status                              check embedding + LLM reachability, memory stats, and learning state (model seed|local, feedback reward_events, alpha, shadow|active)\n\
@@ -396,6 +732,20 @@ fn usage_all() -> &'static str {
      env:\n\
      \x20 LLM_PROVIDER=openai|xai|anthropic|ollama (default openai)\n\
      \x20 EMBEDDING_PROVIDER=openai|local      (default openai)"
+}
+
+/// Print one compact JSON result for the graph-mutation commands.
+fn print_json<T: serde::Serialize>(value: &T) -> i32 {
+    match serde_json::to_string(value) {
+        Ok(json) => {
+            println!("{json}");
+            0
+        }
+        Err(error) => {
+            eprintln!("engram: error: failed to encode result: {error}");
+            1
+        }
+    }
 }
 
 /// Build one chat provider from `LLM_PROVIDER` (default `openai`).
@@ -515,6 +865,27 @@ async fn try_daemon(command: &Command) -> Option<i32> {
         }
         Command::Reward { score, attributions, recall_id } => {
             serde_json::json!({"command": "reward", "score": score, "attributions": attributions, "recall_id": recall_id})
+        }
+        // Graph-mutation bodies are forwarded like the older commands so no
+        // CLI invocation opens a second embedded handle while a daemon runs.
+        // The daemon-side `/cli` handlers are a follow-up (WP-12).
+        Command::Link { from, to, label, caption, ord } => {
+            serde_json::json!({"command": "link", "from": from, "to": to, "label": label, "caption": caption, "ord": ord})
+        }
+        Command::Unlink { from, to, label, edge_id } => {
+            serde_json::json!({"command": "unlink", "from": from, "to": to, "label": label, "edge_id": edge_id})
+        }
+        Command::Links { id } => serde_json::json!({"command": "links", "id": id}),
+        Command::Update { id, title, description, domain } => {
+            serde_json::json!({"command": "update", "id": id, "title": title, "description": description, "domain": domain})
+        }
+        Command::Forget { kind, id, hard, delete_bytes, force } => {
+            let kind = match kind {
+                ForgetKind::Engram => "engram",
+                ForgetKind::Document => "document",
+                ForgetKind::Artifact => "artifact",
+            };
+            serde_json::json!({"command": "forget", "kind": kind, "id": id, "hard": hard, "delete_bytes": delete_bytes, "force": force})
         }
         Command::Consolidate => serde_json::json!({"command": "consolidate", "aggressive": true}),
         Command::Setup => {
@@ -914,6 +1285,9 @@ async fn build_cli(config: &MnemosConfig, storage: Storage) -> Result<Arc<Cli>, 
         ConsolidationPipeline::new(storage.clone(), config.consolidation.clone());
     Ok(Arc::new(
         Cli::new(ingestion, retrieval, consolidation, storage)
+            // Honour MNEMOS_ARTIFACTS_DIR so forget --delete-bytes removes the
+            // same CAS file ingestion wrote, not a guessed data-root path.
+            .with_artifact_dir(config.artifacts.effective_dir(&config.storage))
             .with_contradiction_detector(detector_for_cli)
             .with_mitosis_splitter(splitter_for_cli),
     ))
@@ -944,7 +1318,12 @@ async fn run(argv: Vec<String>) -> i32 {
             ..
         } | Command::Reward {
             ..
-        } | Command::Setup | Command::Consolidate | Command::Stats | Command::Status => {
+        } | Command::Link { .. }
+        | Command::Unlink { .. }
+        | Command::Links { .. }
+        | Command::Update { .. }
+        | Command::Forget { .. }
+        | Command::Setup | Command::Consolidate | Command::Stats | Command::Status => {
             dispatch(command).await
         }
     }
@@ -978,6 +1357,11 @@ async fn dispatch(command: Command) -> i32 {
         Command::Ingest { .. }
             | Command::Recall { .. }
             | Command::Reward { .. }
+            | Command::Link { .. }
+            | Command::Unlink { .. }
+            | Command::Links { .. }
+            | Command::Update { .. }
+            | Command::Forget { .. }
             | Command::Consolidate
             | Command::Stats
             | Command::Setup
@@ -1143,6 +1527,99 @@ async fn dispatch(command: Command) -> i32 {
                 1
             }
         },
+        Command::Link {
+            from,
+            to,
+            label,
+            caption,
+            ord,
+        } => match cli.link(from, to, &label, &caption, ord).await {
+            Ok(outcome) => print_json(&outcome),
+            Err(error) => {
+                eprintln!("engram: error: link failed: {error}");
+                1
+            }
+        },
+        Command::Unlink {
+            from,
+            to,
+            label,
+            edge_id,
+        } => match cli.unlink(from, to, &label, edge_id).await {
+            Ok(removed) => print_json(&serde_json::json!({"unlinked": removed})),
+            Err(error) => {
+                eprintln!("engram: error: unlink failed: {error}");
+                1
+            }
+        },
+        Command::Links { id } => match cli.links(id).await {
+            Ok(edges) => print_json(&edges),
+            Err(error) => {
+                eprintln!("engram: error: links failed: {error}");
+                1
+            }
+        },
+        Command::Update {
+            id,
+            title,
+            description,
+            domain,
+        } => {
+            let label = match cli.node_label(id).await {
+                Ok(label) => label,
+                Err(error) => {
+                    eprintln!("engram: error: update failed: {error}");
+                    return 1;
+                }
+            };
+            let target = match label.as_str() {
+                "Artifact" => UpdateTarget::Artifact(id),
+                "Document" => UpdateTarget::Document(id),
+                "Engram" => UpdateTarget::Engram(id),
+                other => {
+                    eprintln!("engram: error: update needs an Artifact, Document, or Engram id (got {other:?})");
+                    return 1;
+                }
+            };
+            let patch = UpdatePatch {
+                title,
+                description,
+                domain,
+                tags: None,
+            };
+            match cli.update(target, patch).await {
+                Ok(outcome) => print_json(&outcome),
+                Err(error) => {
+                    eprintln!("engram: error: update failed: {error}");
+                    1
+                }
+            }
+        }
+        Command::Forget {
+            kind,
+            id,
+            hard,
+            delete_bytes,
+            force,
+        } => {
+            let target = match kind {
+                ForgetKind::Engram => ForgetTarget::Engram(id),
+                ForgetKind::Document => ForgetTarget::Document(id),
+                ForgetKind::Artifact => ForgetTarget::Artifact(id),
+            };
+            let opts = ForgetOptions {
+                hard,
+                delete_bytes,
+                force,
+            };
+            match cli.forget(target, opts).await {
+                Ok(outcome) => print_json(&outcome),
+                Err(error) => {
+                    eprintln!("engram: error: forget failed: {error}");
+                    1
+                }
+            }
+        }
         Command::Status => {
             // Storage stats
             let storage_json = match cli.stats().await {
@@ -1538,5 +2015,172 @@ mod tests {
         );
         // A stamp with no dim/version fields is treated as unparseable.
         assert_eq!(stamp_state(Some("{}"), 384), StampState::Fresh);
+    }
+
+    #[test]
+    fn link_parses_caption_ord_and_defaults() {
+        assert_eq!(
+            parse_args(&argv(&[
+                "link", "1", "2", "--as", "AttachedTo", "--caption", "Fig 1"
+            ])),
+            Command::Link {
+                from: 1,
+                to: 2,
+                label: "AttachedTo".to_string(),
+                caption: "Fig 1".to_string(),
+                ord: 0,
+            }
+        );
+        assert_eq!(
+            parse_args(&argv(&[
+                "link", "1", "2", "--as=RelatedTo", "--caption=Fig 6", "--ord=4"
+            ])),
+            Command::Link {
+                from: 1,
+                to: 2,
+                label: "RelatedTo".to_string(),
+                caption: "Fig 6".to_string(),
+                ord: 4,
+            }
+        );
+        assert_eq!(
+            parse_args(&argv(&["link", "1", "2", "--as=Supersedes", "--ord", "7"])),
+            Command::Link {
+                from: 1,
+                to: 2,
+                label: "Supersedes".to_string(),
+                caption: String::new(),
+                ord: 7,
+            }
+        );
+    }
+
+    #[test]
+    fn link_rejects_unknown_label_and_missing_as() {
+        let bad = parse_args(&argv(&["link", "1", "2", "--as", "Bogus"]));
+        match bad {
+            Command::Invalid { message } => {
+                assert!(message.contains("Bogus"));
+                assert!(message.contains("AttachedTo"));
+            }
+            other => panic!("expected Invalid, got {other:?}"),
+        }
+        match parse_args(&argv(&["link", "1", "2"])) {
+            Command::Invalid { message } => assert!(message.contains("--as")),
+            other => panic!("expected Invalid, got {other:?}"),
+        }
+        assert!(matches!(
+            parse_args(&argv(&["link", "1", "2", "--as=AttachedTo", "--ord=many"])),
+            Command::Invalid { .. }
+        ));
+    }
+
+    #[test]
+    fn unlink_and_links_parse() {
+        assert_eq!(
+            parse_args(&argv(&[
+                "unlink", "1", "2", "--as", "AttachedTo", "--edge-id", "9"
+            ])),
+            Command::Unlink {
+                from: 1,
+                to: 2,
+                label: "AttachedTo".to_string(),
+                edge_id: Some(9),
+            }
+        );
+        assert_eq!(
+            parse_args(&argv(&[
+                "unlink", "1", "2", "--as=References", "--edge-id=10"
+            ])),
+            Command::Unlink {
+                from: 1,
+                to: 2,
+                label: "References".to_string(),
+                edge_id: Some(10),
+            }
+        );
+        assert_eq!(
+            parse_args(&argv(&["unlink", "1", "2", "--as=RelatedTo"])),
+            Command::Unlink {
+                from: 1,
+                to: 2,
+                label: "RelatedTo".to_string(),
+                edge_id: None,
+            }
+        );
+        assert_eq!(parse_args(&argv(&["links", "7"])), Command::Links { id: 7 });
+        assert!(matches!(
+            parse_args(&argv(&["links"])),
+            Command::Invalid { .. }
+        ));
+    }
+
+    #[test]
+    fn update_parses_all_fields() {
+        assert_eq!(
+            parse_args(&argv(&[
+                "update", "7", "--title", "New title", "--description", "New text", "--domain",
+                "code.rust"
+            ])),
+            Command::Update {
+                id: 7,
+                title: Some("New title".to_string()),
+                description: Some("New text".to_string()),
+                domain: Some("code.rust".to_string()),
+            }
+        );
+        assert_eq!(
+            parse_args(&argv(&["update", "7"])),
+            Command::Update {
+                id: 7,
+                title: None,
+                description: None,
+                domain: None,
+            }
+        );
+        assert!(matches!(
+            parse_args(&argv(&["update"])),
+            Command::Invalid { .. }
+        ));
+    }
+
+    #[test]
+    fn forget_parses_kinds_and_flags() {
+        assert_eq!(
+            parse_args(&argv(&["forget", "artifact", "7", "--delete-bytes"])),
+            Command::Forget {
+                kind: ForgetKind::Artifact,
+                id: 7,
+                hard: false,
+                delete_bytes: true,
+                force: false,
+            }
+        );
+        assert_eq!(
+            parse_args(&argv(&["forget", "engram", "7"])),
+            Command::Forget {
+                kind: ForgetKind::Engram,
+                id: 7,
+                hard: false,
+                delete_bytes: false,
+                force: false,
+            }
+        );
+        assert_eq!(
+            parse_args(&argv(&[
+                "forget", "document", "7", "--hard", "--force"
+            ])),
+            Command::Forget {
+                kind: ForgetKind::Document,
+                id: 7,
+                hard: true,
+                delete_bytes: false,
+                force: true,
+            }
+        );
+        match parse_args(&argv(&["forget", "bogus", "7"])) {
+            Command::Invalid { message } => assert!(message.contains("bogus")),
+            other => panic!("expected Invalid, got {other:?}"),
+        }
     }
 }

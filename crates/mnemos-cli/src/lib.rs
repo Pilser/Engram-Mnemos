@@ -105,6 +105,372 @@ pub struct FeedChunk {
     pub seq_pos: Option<i64>,
 }
 
+// ---------------------------------------------------------------------------
+// Graph mutation queries (WP-05). Kept here, alongside `connect_defines_edge`:
+// every other mutation `#[query]` in the workspace lives in the crate that
+// owns the facade, and splitting these into `mnemos-storage` would separate
+// one concern across two crates.
+// ---------------------------------------------------------------------------
+
+/// Set an Artifact's title. One write, one property.
+#[query]
+fn set_artifact_title(artifact_id: i64, title: String) {
+    let _ = (&artifact_id, &title);
+    write_batch()
+        .var_as(
+            "updated",
+            g().n(NodeRef::param("artifact_id"))
+                .set_property("title", title),
+        )
+        .returning(["updated"])
+}
+
+/// Set an Artifact's description (the BM25 + embedded text).
+#[query]
+fn set_artifact_description(artifact_id: i64, description: String) {
+    let _ = (&artifact_id, &description);
+    write_batch()
+        .var_as(
+            "updated",
+            g().n(NodeRef::param("artifact_id"))
+                .set_property("description", description),
+        )
+        .returning(["updated"])
+}
+
+/// Set an Artifact's domain.
+#[query]
+fn set_artifact_domain(artifact_id: i64, domain: String) {
+    let _ = (&artifact_id, &domain);
+    write_batch()
+        .var_as(
+            "updated",
+            g().n(NodeRef::param("artifact_id"))
+                .set_property("domain", domain),
+        )
+        .returning(["updated"])
+}
+
+/// Replace an Artifact's tags. Tags are part of the embedded text, so this
+/// mutation is reported as needing a re-embed.
+#[query]
+fn set_artifact_tags(artifact_id: i64, tags: Vec<String>) {
+    let _ = (&artifact_id, &tags);
+    write_batch()
+        .var_as(
+            "updated",
+            g().n(NodeRef::param("artifact_id"))
+                .set_property("tags", tags),
+        )
+        .returning(["updated"])
+}
+
+/// Set a Document's title.
+#[query]
+fn set_document_title(document_id: i64, title: String) {
+    let _ = (&document_id, &title);
+    write_batch()
+        .var_as(
+            "updated",
+            g().n(NodeRef::param("document_id"))
+                .set_property("title", title),
+        )
+        .returning(["updated"])
+}
+
+/// Set a Document's description.
+#[query]
+fn set_document_description(document_id: i64, description: String) {
+    let _ = (&document_id, &description);
+    write_batch()
+        .var_as(
+            "updated",
+            g().n(NodeRef::param("document_id"))
+                .set_property("description", description),
+        )
+        .returning(["updated"])
+}
+
+/// Set a Document's domain.
+#[query]
+fn set_document_domain(document_id: i64, domain: String) {
+    let _ = (&document_id, &domain);
+    write_batch()
+        .var_as(
+            "updated",
+            g().n(NodeRef::param("document_id"))
+                .set_property("domain", domain),
+        )
+        .returning(["updated"])
+}
+
+/// Set an Engram's domain.
+#[query]
+fn set_engram_domain(engram_id: i64, domain: String) {
+    let _ = (&engram_id, &domain);
+    write_batch()
+        .var_as(
+            "updated",
+            g().n(NodeRef::param("engram_id"))
+                .set_property("domain", domain),
+        )
+        .returning(["updated"])
+}
+
+/// The label of one node, so `engram update <id>` can find its target type.
+#[query]
+fn get_node_labels(node_id: i64) {
+    let _ = &node_id;
+    read_batch()
+        .var_as("labels", g().n(NodeRef::param("node_id")).label())
+        .returning(["labels"])
+}
+
+/// Create an `AttachedTo` edge. The caption lives on the edge, not the file.
+#[query]
+fn link_attached_to(from_id: i64, to_id: i64, caption: String, ord: i64) {
+    let _ = (&from_id, &to_id, &caption, &ord);
+    write_batch()
+        .var_as(
+            "edge",
+            g().n(NodeRef::param("from_id")).add_e(
+                "AttachedTo",
+                NodeRef::param("to_id"),
+                vec![("caption", caption), ("ord", ord)],
+            ),
+        )
+        .returning(["edge"])
+}
+
+/// Drop every `AttachedTo` edge from `from_id` to `to_id`.
+#[query]
+fn unlink_attached_to(from_id: i64, to_id: i64) {
+    let _ = (&from_id, &to_id);
+    write_batch()
+        .var_as(
+            "dropped",
+            g().n(NodeRef::param("from_id"))
+                .drop_edge_labeled(NodeRef::param("to_id"), "AttachedTo"),
+        )
+        .returning(["dropped"])
+}
+
+/// Create a `RelatedTo` edge with its learned confidence.
+#[query]
+fn link_related_to(from_id: i64, to_id: i64, confidence: f64) {
+    let _ = (&from_id, &to_id, &confidence);
+    write_batch()
+        .var_as(
+            "edge",
+            g().n(NodeRef::param("from_id")).add_e(
+                "RelatedTo",
+                NodeRef::param("to_id"),
+                vec![("confidence", confidence)],
+            ),
+        )
+        .returning(["edge"])
+}
+
+/// Drop every `RelatedTo` edge from `from_id` to `to_id`.
+#[query]
+fn unlink_related_to(from_id: i64, to_id: i64) {
+    let _ = (&from_id, &to_id);
+    write_batch()
+        .var_as(
+            "dropped",
+            g().n(NodeRef::param("from_id"))
+                .drop_edge_labeled(NodeRef::param("to_id"), "RelatedTo"),
+        )
+        .returning(["dropped"])
+}
+
+/// Create a `Supersedes` edge (new content replaces old).
+#[query]
+fn link_supersedes(from_id: i64, to_id: i64) {
+    let _ = (&from_id, &to_id);
+    write_batch()
+        .var_as(
+            "edge",
+            g().n(NodeRef::param("from_id")).add_e(
+                "Supersedes",
+                NodeRef::param("to_id"),
+                Vec::<(String, PropertyInput)>::new(),
+            ),
+        )
+        .returning(["edge"])
+}
+
+/// Drop every `Supersedes` edge from `from_id` to `to_id`.
+#[query]
+fn unlink_supersedes(from_id: i64, to_id: i64) {
+    let _ = (&from_id, &to_id);
+    write_batch()
+        .var_as(
+            "dropped",
+            g().n(NodeRef::param("from_id"))
+                .drop_edge_labeled(NodeRef::param("to_id"), "Supersedes"),
+        )
+        .returning(["dropped"])
+}
+
+/// Create a `References` edge.
+#[query]
+fn link_references(from_id: i64, to_id: i64) {
+    let _ = (&from_id, &to_id);
+    write_batch()
+        .var_as(
+            "edge",
+            g().n(NodeRef::param("from_id")).add_e(
+                "References",
+                NodeRef::param("to_id"),
+                Vec::<(String, PropertyInput)>::new(),
+            ),
+        )
+        .returning(["edge"])
+}
+
+/// Drop every `References` edge from `from_id` to `to_id`.
+#[query]
+fn unlink_references(from_id: i64, to_id: i64) {
+    let _ = (&from_id, &to_id);
+    write_batch()
+        .var_as(
+            "dropped",
+            g().n(NodeRef::param("from_id"))
+                .drop_edge_labeled(NodeRef::param("to_id"), "References"),
+        )
+        .returning(["dropped"])
+}
+
+/// Create an `InDomain` edge after an update rewrites a node's domain.
+#[query]
+fn link_in_domain(from_id: i64, to_id: i64) {
+    let _ = (&from_id, &to_id);
+    write_batch()
+        .var_as(
+            "edge",
+            g().n(NodeRef::param("from_id")).add_e(
+                "InDomain",
+                NodeRef::param("to_id"),
+                Vec::<(String, PropertyInput)>::new(),
+            ),
+        )
+        .returning(["edge"])
+}
+
+/// Resolve a domain slug to its `Domain` node id (empty when absent).
+#[query]
+fn get_domain_id(name: String) {
+    let _ = &name;
+    read_batch()
+        .var_as(
+            "domain",
+            g().n_with_label("Domain")
+                .where_(Predicate::eq("name", name))
+                .id(),
+        )
+        .returning(["domain"])
+}
+
+/// Drop one edge by its own id — the only way to distinguish two `AttachedTo`
+/// edges between the same pair of nodes.
+#[query]
+fn unlink_edge_by_id(edge_id: i64) {
+    let _ = &edge_id;
+    write_batch()
+        .var_as("dropped", g().drop_edge_by_id(EdgeRef::param("edge_id")))
+        .returning(["dropped"])
+}
+
+/// Drop every edge of any label from `from_id` to `to_id`.
+// Kept as a primitive for callers that need an unlabeled sweep; the façade
+// currently routes drops through the label-specific queries.
+#[allow(dead_code)]
+#[query]
+fn drop_edge_to(from_id: i64, to_id: i64) {
+    let _ = (&from_id, &to_id);
+    write_batch()
+        .var_as(
+            "dropped",
+            g().n(NodeRef::param("from_id"))
+                .drop_edge(NodeRef::param("to_id")),
+        )
+        .returning(["dropped"])
+}
+
+/// Delete a node and (by cascade) every incident edge.
+#[query]
+fn drop_node(node_id: i64) {
+    let _ = &node_id;
+    write_batch()
+        .var_as("deleted", g().n(NodeRef::param("node_id")).drop())
+        .returning(["deleted"])
+}
+
+/// Project both directions of a node's edges. `edge_properties()` supplies
+/// `$id`, `$from`, `$to`, and `$label` plus the edge's own properties
+/// (`caption`, `ord`, `confidence`).
+#[query]
+fn list_edges_for(node_id: i64) {
+    let _ = &node_id;
+    read_batch()
+        .var_as(
+            "out",
+            g().n(NodeRef::param("node_id"))
+                .out_e(None::<String>)
+                .edge_properties(),
+        )
+        .var_as(
+            "in",
+            g().n(NodeRef::param("node_id"))
+                .in_e(None::<String>)
+                .edge_properties(),
+        )
+        .returning(["out", "in"])
+}
+
+/// Count Artifact nodes sharing one content hash, before any node is deleted.
+#[query]
+fn count_artifacts_by_sha(sha: String) {
+    let _ = &sha;
+    read_batch()
+        .var_as(
+            "count",
+            g().n_with_label("Artifact")
+                .where_(Predicate::eq("sha256", sha))
+                .count(),
+        )
+        .returning(["count"])
+}
+
+/// Read one Artifact's immutable `sha256` (CAS key).
+#[query]
+fn get_artifact_sha(artifact_id: i64) {
+    let _ = &artifact_id;
+    read_batch()
+        .var_as(
+            "artifact",
+            g().n(NodeRef::param("artifact_id"))
+                .value_map(Some(vec!["sha256"])),
+        )
+        .returning(["artifact"])
+}
+
+/// Ids of a Document's `HasChunk` targets, for `forget document --hard`.
+#[query]
+fn get_document_chunk_ids(document_id: i64) {
+    let _ = &document_id;
+    read_batch()
+        .var_as(
+            "chunks",
+            g().n(NodeRef::param("document_id"))
+                .out_e(Some(mnemos_core::edges::HAS_CHUNK))
+                .out_n()
+                .id(),
+        )
+        .returning(["chunks"])
+}
+
 /// Create an Identity trait node.
 #[query]
 fn create_identity(trait_name: String, value: f64, stability: f64, last_updated: String) {
@@ -138,6 +504,79 @@ fn connect_defines_edge(concept_id: i64, identity_id: i64) {
             ),
         )
         .returning(["edge"])
+}
+
+/// One edge as seen from a node. Two `AttachedTo` edges between the same pair
+/// of nodes are distinguishable only by `edge_id`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct EdgeInfo {
+    pub edge_id: u64,
+    pub from: u64,
+    pub to: u64,
+    pub label: String,
+}
+
+/// Result of [`Cli::link`]. `already` is true when an identical edge existed.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LinkOutcome {
+    pub linked: bool,
+    pub already: bool,
+    pub edge_id: Option<u64>,
+}
+
+/// Result of [`Cli::update`]. `reembedded` is an honest cost signal: no
+/// embedding call happens in this crate, but `true` means the changed fields
+/// are part of the embedded text and the caller should re-embed once.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct UpdateOutcome {
+    pub updated: bool,
+    pub reembedded: bool,
+}
+
+/// Result of [`Cli::forget`]. A refusal never leaves a half-deleted CAS file:
+/// `refused` explains why bytes were kept after the graph node was dropped.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ForgetOutcome {
+    pub deleted: bool,
+    pub bytes_deleted: bool,
+    pub refused: Option<String>,
+}
+
+/// Node an [`Cli::update`] patch applies to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateTarget {
+    Artifact(u64),
+    Document(u64),
+    Engram(u64),
+}
+
+/// Fields an [`Cli::update`] patch may change. `None` means "leave alone".
+#[derive(Debug, Clone, Default)]
+pub struct UpdatePatch {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub domain: Option<String>,
+    pub tags: Option<Vec<String>>,
+}
+
+/// Node an [`Cli::forget`] removes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForgetTarget {
+    Engram(u64),
+    Document(u64),
+    Artifact(u64),
+}
+
+/// Blast-radius switches for [`Cli::forget`]. `force` overrides refusals but
+/// never turns a byte deletion on by itself — `delete_bytes` is the opt-in.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ForgetOptions {
+    /// Document: also drop the `HasChunk` targets, not just the edges.
+    pub hard: bool,
+    /// Artifact: delete the CAS file when it is not shared.
+    pub delete_bytes: bool,
+    /// Override refusals (e.g. delete bytes even when the sha is shared).
+    pub force: bool,
 }
 
 /// Schema version written into the index stamp by `mnemos-app`.
@@ -268,6 +707,9 @@ pub struct Cli {
     retrieval: Mutex<RetrievalPipeline>,
     consolidation: ConsolidationPipeline,
     storage: Storage,
+    /// CAS root for `forget artifact --delete-bytes`; `None` until configured
+    /// by the binary via [`Cli::with_artifact_dir`].
+    artifact_dir: Option<std::path::PathBuf>,
     /// Optional contradiction detector for protocol flows.
     ///
     /// `None` by default; set via
@@ -309,11 +751,23 @@ impl Cli {
             retrieval: Mutex::new(retrieval),
             consolidation,
             storage,
+            artifact_dir: None,
             detector: None,
             mitosis: None,
             seen_source_counts: Mutex::new(std::collections::HashMap::new()),
             crystallized: Mutex::new(std::collections::HashSet::new()),
         }
+    }
+
+    /// Set the CAS root used by [`Cli::forget`] for `--delete-bytes`.
+    ///
+    /// The binary passes `config.artifacts.effective_dir(&config.storage)`,
+    /// which honours a custom `MNEMOS_ARTIFACTS_DIR`. Without this builder,
+    /// byte deletion refuses with a reason instead of guessing a path.
+    #[must_use]
+    pub fn with_artifact_dir(mut self, dir: std::path::PathBuf) -> Self {
+        self.artifact_dir = Some(dir);
+        self
     }
 
     /// Attach a [`ContradictionDetector`] to the facade (builder style).
@@ -435,6 +889,407 @@ impl Cli {
             })
             .take(limit)
             .collect())
+    }
+
+    /// Send one already-built query and return its raw JSON response.
+    async fn send(&self, request: helix_db::QueryRequest) -> Result<serde_json::Value> {
+        self.storage
+            .client()
+            .query(request)
+            .send()
+            .await
+            .map_err(storage_error)
+    }
+
+    /// List every edge incident on `id`, in both directions.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MnemosError::Storage`] on id overflow, query build or
+    /// transport failure.
+    pub async fn links(&self, id: u64) -> Result<Vec<EdgeInfo>> {
+        let node_id = to_i64(id, "node id")?;
+        Ok(self
+            .edge_rows(node_id)
+            .await?
+            .into_iter()
+            .filter_map(|row| {
+                Some(EdgeInfo {
+                    edge_id: u64::try_from(row.edge_id).ok()?,
+                    from: u64::try_from(row.from).ok()?,
+                    to: u64::try_from(row.to).ok()?,
+                    label: row.label,
+                })
+            })
+            .collect())
+    }
+
+    /// Read the raw edge projections for one node (includes `caption`, `ord`,
+    /// and `confidence`, which [`Cli::links`] does not expose).
+    async fn edge_rows(&self, node_id: i64) -> Result<Vec<EdgeRow>> {
+        let request = list_edges_for(node_id).map_err(storage_error)?;
+        let response = self.send(request).await?;
+        let mut rows = parse_edge_rows(&response, "out");
+        rows.extend(parse_edge_rows(&response, "in"));
+        Ok(rows)
+    }
+
+    /// The primary graph label of one node, used by the CLI to pick an
+    /// [`UpdateTarget`] from a bare id.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MnemosError::Storage`] on overflow, build or transport error,
+    /// and [`MnemosError::NotFound`] when the id has no node.
+    pub async fn node_label(&self, id: u64) -> Result<String> {
+        let node_id = to_i64(id, "node id")?;
+        let request = get_node_labels(node_id).map_err(storage_error)?;
+        let response = self.send(request).await?;
+        response_strings(&response, "labels")
+            .into_iter()
+            .next()
+            .ok_or_else(|| MnemosError::NotFound(format!("node {id} not found")))
+    }
+
+    /// Create one edge, refusing an exact duplicate.
+    ///
+    /// `ord == 0` means "append": `max(existing ord for this source and label)
+    /// + 1`. Two edges with different captions between the same pair are
+    /// allowed — that is how one file carries two captions — but an identical
+    /// `(to, label, caption)` is returned as `already: true` without a write.
+    /// The DSL has no unique edge constraint, so this check is ours.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MnemosError::Internal`] for an unknown label and
+    /// [`MnemosError::Storage`] on overflow, build or transport failure.
+    pub async fn link(
+        &self,
+        from: u64,
+        to: u64,
+        label: &str,
+        caption: &str,
+        ord: i64,
+    ) -> Result<LinkOutcome> {
+        let from_id = to_i64(from, "from id")?;
+        let to_id = to_i64(to, "to id")?;
+        if !link_labels().contains(&label) {
+            return Err(MnemosError::Internal(format!(
+                "unknown edge label {label:?}; valid labels: {}",
+                link_labels().join(", ")
+            )));
+        }
+        let rows = self.edge_rows(from_id).await?;
+        // Only outgoing edges can be duplicates of an edge *we* would write;
+        // incoming edges merely share the end point.
+        let outgoing: Vec<&EdgeRow> = rows.iter().filter(|row| row.from == from_id).collect();
+        let duplicate = outgoing
+            .iter()
+            .find(|row| row.to == to_id && row.label == label && row.caption == caption);
+        if let Some(row) = duplicate {
+            return Ok(LinkOutcome {
+                linked: true,
+                already: true,
+                edge_id: u64::try_from(row.edge_id).ok(),
+            });
+        }
+        let ord = if ord == 0 {
+            next_ord(
+                &outgoing
+                    .iter()
+                    .filter(|row| row.label == label)
+                    .map(|row| row.ord)
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            ord
+        };
+        let request = match label {
+            mnemos_core::edges::ATTACHED_TO => {
+                link_attached_to(from_id, to_id, caption.to_string(), ord)
+            }
+            // `caption` is the only free-text field on the link command; when
+            // it parses as a number it carries the confidence of a RelatedTo
+            // edge, otherwise the edge defaults to certain (1.0).
+            mnemos_core::edges::RELATED_TO => link_related_to(
+                from_id,
+                to_id,
+                caption.trim().parse::<f64>().unwrap_or(1.0),
+            ),
+            mnemos_core::edges::SUPERSEDES => link_supersedes(from_id, to_id),
+            mnemos_core::edges::REFERENCES => link_references(from_id, to_id),
+            other => {
+                return Err(MnemosError::Internal(format!(
+                    "edge label {other:?} has no write query"
+                )));
+            }
+        }
+        .map_err(storage_error)?;
+        let response = self.send(request).await?;
+        Ok(LinkOutcome {
+            linked: true,
+            already: false,
+            edge_id: parse_node_id(&response).ok(),
+        })
+    }
+
+    /// Remove edges between two nodes. With `edge_id`, only that exact edge is
+    /// removed (so "remove Figure 6, keep Figure 1" works); without it, every
+    /// edge of `label` between the pair goes.
+    ///
+    /// Returns `false` when no matching edge existed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MnemosError::Internal`] for an unknown label and
+    /// [`MnemosError::Storage`] on overflow, build or transport failure.
+    pub async fn unlink(&self, from: u64, to: u64, label: &str, edge_id: Option<u64>) -> Result<bool> {
+        let from_id = to_i64(from, "from id")?;
+        let to_id = to_i64(to, "to id")?;
+        if !link_labels().contains(&label) {
+            return Err(MnemosError::Internal(format!(
+                "unknown edge label {label:?}; valid labels: {}",
+                link_labels().join(", ")
+            )));
+        }
+        let rows = self.edge_rows(from_id).await?;
+        let request = if let Some(id) = edge_id {
+            let id_i64 = to_i64(id, "edge id")?;
+            if !rows.iter().any(|row| row.edge_id == id_i64) {
+                return Ok(false);
+            }
+            unlink_edge_by_id(id_i64).map_err(storage_error)?
+        } else {
+            if !rows.iter().any(|row| {
+                row.from == from_id && row.to == to_id && row.label == label
+            }) {
+                return Ok(false);
+            }
+            match label {
+                mnemos_core::edges::ATTACHED_TO => unlink_attached_to(from_id, to_id),
+                mnemos_core::edges::RELATED_TO => unlink_related_to(from_id, to_id),
+                mnemos_core::edges::SUPERSEDES => unlink_supersedes(from_id, to_id),
+                mnemos_core::edges::REFERENCES => unlink_references(from_id, to_id),
+                other => {
+                    return Err(MnemosError::Internal(format!(
+                        "edge label {other:?} has no drop query"
+                    )));
+                }
+            }
+            .map_err(storage_error)?
+        };
+        let _ = self.send(request).await?;
+        Ok(true)
+    }
+
+    /// Apply one field patch to an Artifact, Document, or Engram.
+    ///
+    /// `reembedded` is true only when `description` or `tags` changed: those
+    /// are part of the embedded text. A title change alone is reported as not
+    /// requiring a re-embed, and this method never calls an embedder itself.
+    /// A `domain` change also rewrites `InDomain`: old edges from the node are
+    /// dropped and a new one is added if a matching `Domain` node exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MnemosError::Internal`] when a field is not allowed on the
+    /// target, and [`MnemosError::Storage`] on build or transport failure.
+    pub async fn update(&self, target: UpdateTarget, patch: UpdatePatch) -> Result<UpdateOutcome> {
+        let reembedded = matches!(target, UpdateTarget::Artifact(_))
+            && (patch.description.is_some() || patch.tags.is_some());
+        let mut updated = false;
+
+        if let Some(title) = patch.title {
+            let request = match target {
+                UpdateTarget::Artifact(id) => {
+                    set_artifact_title(to_i64(id, "artifact id")?, title)
+                }
+                UpdateTarget::Document(id) => {
+                    set_document_title(to_i64(id, "document id")?, title)
+                }
+                UpdateTarget::Engram(_) => {
+                    return Err(MnemosError::Internal(
+                        "title is not mutable on Engram".to_string(),
+                    ));
+                }
+            }
+            .map_err(storage_error)?;
+            let _ = self.send(request).await?;
+            updated = true;
+        }
+        if let Some(description) = patch.description {
+            let request = match target {
+                UpdateTarget::Artifact(id) => {
+                    set_artifact_description(to_i64(id, "artifact id")?, description)
+                }
+                UpdateTarget::Document(id) => {
+                    set_document_description(to_i64(id, "document id")?, description)
+                }
+                UpdateTarget::Engram(_) => {
+                    return Err(MnemosError::Internal(
+                        "description is not mutable on Engram".to_string(),
+                    ));
+                }
+            }
+            .map_err(storage_error)?;
+            let _ = self.send(request).await?;
+            updated = true;
+        }
+        if let Some(tags) = patch.tags {
+            let UpdateTarget::Artifact(id) = target else {
+                return Err(MnemosError::Internal(
+                    "tags are only mutable on Artifact".to_string(),
+                ));
+            };
+            let request = set_artifact_tags(to_i64(id, "artifact id")?, tags).map_err(storage_error)?;
+            let _ = self.send(request).await?;
+            updated = true;
+        }
+        if let Some(domain) = patch.domain {
+            let id = match target {
+                UpdateTarget::Artifact(id) => to_i64(id, "artifact id")?,
+                UpdateTarget::Document(id) => to_i64(id, "document id")?,
+                UpdateTarget::Engram(id) => to_i64(id, "engram id")?,
+            };
+            let request = match target {
+                UpdateTarget::Artifact(_) => set_artifact_domain(id, domain.clone()),
+                UpdateTarget::Document(_) => set_document_domain(id, domain.clone()),
+                UpdateTarget::Engram(_) => set_engram_domain(id, domain.clone()),
+            }
+            .map_err(storage_error)?;
+            let _ = self.send(request).await?;
+            updated = true;
+
+            // Exactly one InDomain edge: drop all of this node's, then re-add.
+            let old_edges: Vec<i64> = self
+                .edge_rows(id)
+                .await?
+                .into_iter()
+                .filter(|row| {
+                    row.from == id && row.label == mnemos_core::edges::IN_DOMAIN
+                })
+                .filter_map(|row| i64::try_from(row.edge_id).ok())
+                .collect();
+            for edge_id in old_edges {
+                let request = unlink_edge_by_id(edge_id).map_err(storage_error)?;
+                let _ = self.send(request).await?;
+            }
+            let request = get_domain_id(domain).map_err(storage_error)?;
+            let response = self.send(request).await?;
+            if let Some(domain_id) = response_ids(&response, "domain").into_iter().next() {
+                let request = link_in_domain(id, to_i64(domain_id, "domain id")?)
+                    .map_err(storage_error)?;
+                let _ = self.send(request).await?;
+            }
+        }
+        Ok(UpdateOutcome {
+            updated,
+            reembedded,
+        })
+    }
+
+    /// Remove one node with its incident edges. Byte deletion is explicit
+    /// (`ForgetOptions::delete_bytes`) and is never a side effect.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MnemosError::Storage`] on overflow, build or transport
+    /// failure, and [`MnemosError::NotFound`] when an Artifact has no sha256.
+    pub async fn forget(&self, target: ForgetTarget, opts: ForgetOptions) -> Result<ForgetOutcome> {
+        let mut outcome = ForgetOutcome {
+            deleted: false,
+            bytes_deleted: false,
+            refused: None,
+        };
+        match target {
+            ForgetTarget::Engram(id) => {
+                let request = drop_node(to_i64(id, "engram id")?).map_err(storage_error)?;
+                let _ = self.send(request).await?;
+                outcome.deleted = true;
+            }
+            ForgetTarget::Document(id) => {
+                let id_i64 = to_i64(id, "document id")?;
+                // Read chunk ids BEFORE dropping the Document: the `HasChunk`
+                // edges cascade away with the node.
+                let request = get_document_chunk_ids(id_i64).map_err(storage_error)?;
+                let response = self.send(request).await?;
+                let chunk_ids = response_ids(&response, "chunks");
+                let request = drop_node(id_i64).map_err(storage_error)?;
+                let _ = self.send(request).await?;
+                outcome.deleted = true;
+                if opts.hard {
+                    for chunk in chunk_ids {
+                        let request =
+                            drop_node(to_i64(chunk, "chunk id")?).map_err(storage_error)?;
+                        let _ = self.send(request).await?;
+                    }
+                }
+            }
+            ForgetTarget::Artifact(id) => {
+                let id_i64 = to_i64(id, "artifact id")?;
+                let request = get_artifact_sha(id_i64).map_err(storage_error)?;
+                let response = self.send(request).await?;
+                let sha = parse_sha(&response).ok_or_else(|| {
+                    MnemosError::NotFound(format!("artifact {id} has no sha256"))
+                })?;
+
+                // Count BEFORE the drop: afterwards a shared sha would read 1.
+                let mut refuse_bytes = false;
+                let mut refuse_reason = String::new();
+                if opts.delete_bytes {
+                    let request = count_artifacts_by_sha(sha.clone()).map_err(storage_error)?;
+                    let response = self.send(request).await?;
+                    let count = count_binding(&response, "count");
+                    if count > 1 && !opts.force {
+                        refuse_bytes = true;
+                        refuse_reason = format!("bytes shared by {count} artifacts");
+                    }
+                }
+
+                let request = drop_node(id_i64).map_err(storage_error)?;
+                let _ = self.send(request).await?;
+                outcome.deleted = true;
+
+                if opts.delete_bytes {
+                    if refuse_bytes {
+                        outcome.refused = Some(refuse_reason);
+                    } else {
+                        match self.delete_cas_file(&sha) {
+                            Ok(true) => outcome.bytes_deleted = true,
+                            Ok(false) => {
+                                outcome.refused = Some(format!("CAS file for {sha} not found"));
+                            }
+                            Err(reason) => outcome.refused = Some(reason),
+                        }
+                    }
+                }
+            }
+        }
+        Ok(outcome)
+    }
+
+    /// Remove `<artifact_dir>/<sha[0..2]>/<sha[2..4]>/<sha>`. The hash is
+    /// validated first so a malformed sha cannot escape the CAS root.
+    fn delete_cas_file(&self, sha: &str) -> Result<bool> {
+        if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(MnemosError::Storage(format!(
+                "refusing unsafe sha256 {sha:?}"
+            )));
+        }
+        let Some(root) = &self.artifact_dir else {
+            return Err(MnemosError::Storage(
+                "artifact directory is not configured".to_string(),
+            ));
+        };
+        let path = root.join(&sha[0..2]).join(&sha[2..4]).join(sha);
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(MnemosError::Storage(format!(
+                "failed to delete {}: {error}",
+                path.display()
+            ))),
+        }
     }
 
     /// Ingest one memory with an explicit type and optional importance
@@ -1150,6 +2005,97 @@ fn parse_node_id(response: &serde_json::Value) -> Result<u64> {
     )))
 }
 
+/// Convert a public `u64` id to the `i64` the `#[query]` macro accepts.
+fn to_i64(id: u64, what: &str) -> Result<i64> {
+    i64::try_from(id).map_err(|_| MnemosError::Storage(format!("{what} overflow: {id}")))
+}
+
+fn storage_error<E: std::fmt::Display>(error: E) -> MnemosError {
+    MnemosError::Storage(error.to_string())
+}
+
+/// The only edge labels the link/unlink commands may write. Every constant
+/// comes from `mnemos_core::edges`; typos elsewhere are invisible until a
+/// traversal silently returns nothing, so this is the only allow-list.
+pub fn link_labels() -> &'static [&'static str] {
+    &[
+        mnemos_core::edges::ATTACHED_TO,
+        mnemos_core::edges::RELATED_TO,
+        mnemos_core::edges::SUPERSEDES,
+        mnemos_core::edges::REFERENCES,
+    ]
+}
+
+/// The raw edge projection plus the properties the dedupe check needs.
+#[derive(Debug, Clone, serde::Deserialize)]
+struct EdgeRow {
+    #[serde(rename = "$id", default)]
+    edge_id: i64,
+    #[serde(rename = "$from", default)]
+    from: i64,
+    #[serde(rename = "$to", default)]
+    to: i64,
+    #[serde(rename = "$label", default)]
+    label: String,
+    #[serde(default)]
+    caption: String,
+    #[serde(default)]
+    ord: i64,
+}
+
+fn parse_edge_rows(response: &serde_json::Value, key: &str) -> Vec<EdgeRow> {
+    match response.get(key) {
+        Some(serde_json::Value::Array(items)) => items
+            .iter()
+            .filter_map(|item| serde_json::from_value(item.clone()).ok())
+            .collect(),
+        Some(item) if item.is_object() => serde_json::from_value(item.clone())
+            .ok()
+            .into_iter()
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Next order value for one source + label. Empty means the first edge is 0.
+fn next_ord(ords: &[i64]) -> i64 {
+    ords.iter()
+        .copied()
+        .max()
+        .unwrap_or(-1)
+        .saturating_add(1)
+}
+
+fn response_ids(response: &serde_json::Value, key: &str) -> Vec<u64> {
+    match response.get(key) {
+        Some(serde_json::Value::Array(items)) => items.iter().filter_map(json_id).collect(),
+        Some(item) => json_id(item).into_iter().collect(),
+        None => Vec::new(),
+    }
+}
+
+fn response_strings(response: &serde_json::Value, key: &str) -> Vec<String> {
+    let value = response.get(key).unwrap_or(&serde_json::Value::Null);
+    let values: Vec<&serde_json::Value> = match value {
+        serde_json::Value::Array(items) => items.iter().collect(),
+        single => vec![single],
+    };
+    values
+        .into_iter()
+        .filter_map(serde_json::Value::as_str)
+        .map(str::to_string)
+        .collect()
+}
+
+fn parse_sha(response: &serde_json::Value) -> Option<String> {
+    let binding = response.get("artifact")?;
+    let item = match binding {
+        serde_json::Value::Array(items) => items.first()?,
+        single => single,
+    };
+    item.get("sha256")?.as_str().map(str::to_string)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1160,6 +2106,69 @@ mod tests {
     use mnemos_ml_trait::{ConceptExtractor, EmotionalTagger, ImportanceScorer};
     use mnemos_stimulation::StimulationEngine;
     use serde_json::json;
+
+    #[test]
+    fn next_ord_appends_after_the_highest_existing_order() {
+        assert_eq!(next_ord(&[]), 0);
+        assert_eq!(next_ord(&[0, 1, 5]), 6);
+        assert_eq!(next_ord(&[-4, -2]), -1);
+    }
+
+    #[test]
+    fn edge_rows_read_projected_ids_labels_and_caption() {
+        let response = json!({"out": [
+            {"$id": 9, "$from": 1, "$to": 2, "$label": "AttachedTo", "caption": "Fig 1", "ord": 3},
+            {"$id": 10, "$from": 1, "$to": 2, "$label": "AttachedTo", "caption": "Fig 6", "ord": 4}
+        ], "in": []});
+        let rows = parse_edge_rows(&response, "out");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].edge_id, 9);
+        assert_eq!(rows[1].caption, "Fig 6");
+        assert_eq!(rows[1].ord, 4);
+        assert!(parse_edge_rows(&response, "in").is_empty());
+    }
+
+    #[test]
+    fn mutation_queries_build_without_a_db() {
+        let read = list_edges_for(1).expect("list_edges_for builds");
+        assert!(matches!(
+            read.request_type(),
+            helix_db::QueryRequestType::Read
+        ));
+        let write = link_attached_to(1, 2, "Fig 1".to_string(), 3).expect("link builds");
+        assert!(matches!(
+            write.request_type(),
+            helix_db::QueryRequestType::Write
+        ));
+        let drop = drop_node(1).expect("drop_node builds");
+        assert!(matches!(
+            drop.request_type(),
+            helix_db::QueryRequestType::Write
+        ));
+    }
+
+    #[test]
+    fn link_labels_are_all_from_mnemos_core_edges() {
+        assert_eq!(
+            link_labels(),
+            &[
+                mnemos_core::edges::ATTACHED_TO,
+                mnemos_core::edges::RELATED_TO,
+                mnemos_core::edges::SUPERSEDES,
+                mnemos_core::edges::REFERENCES,
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_sha_accepts_bare_and_array_bindings() {
+        let sha = "ab".repeat(32);
+        assert_eq!(
+            parse_sha(&json!({"artifact": [{"sha256": sha.clone()}]})),
+            Some(sha)
+        );
+        assert_eq!(parse_sha(&json!({})), None);
+    }
 
     struct MockTagger;
     struct MockScorer;

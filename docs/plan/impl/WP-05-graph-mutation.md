@@ -175,6 +175,30 @@ round trip, not N. Each item sets `chunk_ord` on the node and on both edges.
 
 **Never** renumber across documents. **Never** renumber during recall.
 
+
+### Correction — two SDK constraints the original text got wrong
+
+Verified in `__vendors/helix-db/sdks/rust/helix-dsl-macros/src/lib.rs:395-410`. The
+`#[query]` macro **rewrites every parameter** before inlining the body:
+
+```rust
+let #ident = ::helix_db::Expr::param(#name_str);
+```
+
+So inside a query body a parameter is an `Expr`, never its declared type. Two consequences:
+
+1. **`EdgeRef::id(u64)` cannot take a parameter.** Use `EdgeRef::param("edge_id")` instead.
+   `EdgeRef::id` still works with a literal, but there is no reason to.
+
+2. **A label cannot be a runtime parameter.** `add_e` / `drop_edge_labeled` take
+   `impl Into<String>`, and `Expr` is not `Into<String>`. Every label needs its **own**
+   `#[query]` fn with a static string — which is why the implementation has
+   `unlink_related_to`, `unlink_supersedes`, `unlink_references` as separate functions
+   rather than one `unlink(label)`.
+
+This is the same constraint the ingestion crate already hit and documented
+(`crates/mnemos-ingestion/src/lib.rs:546-556`). Do not fight it; write the per-label fns.
+
 ## DO NOT
 
 - **Do not** add UUIDs or external ids. Monotonic ids are safe and simpler.
