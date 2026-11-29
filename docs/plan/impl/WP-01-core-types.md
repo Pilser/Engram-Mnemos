@@ -350,9 +350,39 @@ Pure, no DB:
 
 ## Handoff note
 
-_Not started. Filled by the implementing agent on completion; append, do not replace._
+_Built 2026-11-29, commit `1c8dd1e`, CI run `46314668887` (green)._
 
 **Landed:**
-**Tests:**
+- `Engram`: `seq_head`, `seq_pos`, `seq_ord`, `document_id`, `chunk_ord`, `domain` — all
+  `Option` with `#[serde(default, skip_serializing_if)]`.
+- `EngramCandidate`: the five projection fields. `ResonanceResult`: the same five plus
+  `artifacts: Vec<ArtifactRef>` and `documents: Vec<DocumentRef>`.
+- `Concept.domain`, `Identity.domain`.
+- `Document`, `Artifact`, `Domain`, `DomainPolicy`, `CanonicalEntity`, `ArtifactRef`,
+  `DocumentRef`.
+- `shared_domain()` + `DOMAIN_SHARED` / `DOMAIN_UNSORTED`.
+- `mnemos_core::edges` — all 18 labels.
+
+**Consequence handled in this WP:** the new fields broke four exhaustive struct literals
+(`mnemos-reranker:370`, `mnemos-retrieval:335`, `:1223`, `:1583`). The two production sites
+**propagate** from the candidate (`c.seq_head`, `c.domain.clone()`, …) rather than
+defaulting to `None` — defaulting would have compiled and silently dropped order/domain
+data. The two `#[cfg(test)]` helpers use literal `None`s.
+
+**Tests:** 2 added, both kept deliberately.
+- `legacy_engram_json_deserializes_with_new_fields_none` — this WP's acceptance criterion:
+  a pre-WP-01 store still parses. Fails the moment a future field lands without
+  `#[serde(default)]`.
+- `edge_labels_are_unique` — a duplicate label silently merges two edge types.
+
+Three further tests from the plan were written and then **removed**: serde round-trip,
+`Artifact` required-field rejection, and `Document` default-domain. They asserted
+`serde_derive` behaviour, not this code.
+
 **Deviations from this doc:**
-**Opened:** (CR-nnn / BUG-nnn, or none)
+- `edges` was added as an inline `pub mod` in `lib.rs` after the existing module
+  declarations (the doc implied a separate section; inline is simpler and matches the file).
+- Doc comment backticks on `AttachedTo` and test locals renamed — both to satisfy pedantic
+  clippy, no behavioural effect.
+
+**Opened:** none.

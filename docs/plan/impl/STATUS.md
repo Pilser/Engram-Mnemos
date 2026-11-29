@@ -12,9 +12,9 @@ Legend: `todo` · `in flight` · `review` · `done` · `blocked`
 
 | WP | Slices | Status | Owner | Notes |
 |---|---|---|---|---|
-| WP-01 Core types | T-1 | **in flight** | worker / hy4-flash-free | dispatched 2026-11-30 |
-| WP-02 Config | T-2 | todo | — | after WP-01 review |
-| WP-03 Indexes | T-3 | todo | — | after WP-01 |
+| WP-01 Core types | T-1 | **done** | worker / hy4-flash-free | CI green `46314668887`: check + 10 tests. All types landed; 4 downstream literals fixed without defaulting. |
+| WP-02 Config | T-2 | todo | — | unblocked |
+| WP-03 Indexes | T-3 | todo | — | unblocked |
 
 **Wave A exit:** `cargo check` green, legacy fixture parses, `ping`-level behaviour
 unchanged, `ensure_indexes` creates all nine.
