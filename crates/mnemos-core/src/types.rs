@@ -214,9 +214,26 @@ pub struct MemoryStats {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ConsolidationReport {
     pub pruned: u64,
+    /// Engrams flagged for later compaction review. **Nothing is summarised**
+    /// — this is a review marker, not completed compression (BUG-001).
     pub compressed: u64,
     pub promoted: u64,
+    /// Populated by the contradiction pass in `mnemos-contradiction`. A `0`
+    /// here means the decay sweeper did not attempt contradiction detection,
+    /// not that none were found (BUG-002).
     pub contradictions_linked: u64,
+    /// Per-domain attribution for the decay sweep, keyed by domain slug.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub by_domain: std::collections::BTreeMap<String, DomainCounters>,
+}
+
+/// Counts for one domain in a single decay sweep.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DomainCounters {
+    pub pruned: u64,
+    /// Engrams flagged for compaction review; see `ConsolidationReport::compressed`.
+    pub compressed: u64,
+    pub promoted: u64,
 }
 
 /// Embedding dimension used everywhere (`OpenAI` text-embedding-3-small).
