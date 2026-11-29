@@ -32,6 +32,7 @@ API**, and **three MCP surfaces** (for Claude Desktop, Cursor, opencode, …).
 - [Sequential memory](#sequential-memory)
 - [Configuration](#configuration)
 - [Storage backends](#storage-backends)
+- [Artifacts & transport](#artifacts--transport)
 - [Telemetry](#telemetry)
 - [Development](#development)
 - [Docs](#docs)
@@ -374,6 +375,59 @@ request without a bucket falls back to disk, then memory. `http` never falls bac
 > Embedded HelixDB has a single writer owner — always run **one** `engram serve` per data
 > root. (A second start now fails at the port bind *before* opening the DB, so it cannot
 > corrupt a running daemon.)
+
+---
+
+## Artifacts & transport
+
+These settings are read now but the features they configure ship in later work packages. All
+are optional; every default preserves current behaviour.
+
+**Artifacts** — files live on disk, metadata lives in the graph.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MNEMOS_ARTIFACTS` | `1` | `0` disables artifact endpoints and refuses `attach`. |
+| `MNEMOS_ARTIFACTS_DIR` | `$MNEMOS_DATA_ROOT/artifacts` | Resolved lazily, so moving the data root moves artifacts with it. |
+| `MNEMOS_ARTIFACTS_MAX_BYTES` | `268435456` | Per-file ceiling. Bigger uploads are refused, never truncated. |
+| `MNEMOS_ARTIFACTS_ALLOW_EXTERNAL` | `0` | Allow `storage=file` links to absolute paths. |
+| `MNEMOS_ARTIFACTS_ROOTS` | — | Allowed roots for those links; each is canonicalized. |
+| `MNEMOS_ARTIFACTS_ALLOW_SERVER_PATH` | `0` | Let `POST /attach` read a server-side path (same-host agents). |
+| `MNEMOS_ARTIFACTS_INLINE_TEXT_BYTES` | `8192` | Cap for `artifact info --with-text`. |
+| `MNEMOS_ARTIFACTS_EXPOSE_LOCAL_PATH` | `0` | Expose the on-disk path to agents. |
+
+**Documents** — the agent chunks; Engram stores. There is deliberately no chunk-size knob.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MNEMOS_DOCUMENT_MAX_CHUNKS` | `4096` | Per-document cap. Refuses, never truncates. |
+| `MNEMOS_SEQ_FLAT` | `0` | `1` restores the old flat `sequential_chain` shape. |
+
+**Decisions** — an optional typed-question gateway. With no base URL, every decision falls
+back to its documented default and the engine stays fully functional.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MNEMOS_DECISION_CONFIG` | — | TOML/JSON provider registry. Empty = env-only single provider. |
+| `MNEMOS_DECISION_BASE_URL` | — | `http://` or `http+unix://`. Empty = decisions disabled. |
+| `MNEMOS_DECISION_MODEL` | — | Model name for the env-only provider. |
+| `MNEMOS_DECISION_API_KEY` | — | Bearer token. Never logged. |
+| `MNEMOS_DECISION_TIMEOUT_MS` | `8000` | Per-request timeout. |
+| `MNEMOS_DECISION_MAX_RETRIES` | `2` | Transient-failure retries. 4xx is never retried. |
+| `MNEMOS_DECISION_CACHE_PATH` | `$data_root/decision-cache.jsonl` | Decision cache. |
+| `MNEMOS_DECISION_CACHE_TTL_SECS` | `86400` | Cache entry lifetime. |
+| `MNEMOS_DECISION_ENABLED` | unset | Unset = enabled iff a base URL is set. |
+
+**Transport** — how the daemon listens, and how a wrapper identifies this instance.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MNEMOS_UNIX_SOCKET` | — | Socket to listen on. Empty = TCP only. |
+| `MNEMOS_UNIX_SOCKET_MODE` | — | Octal mode, e.g. `0660`. |
+| `MNEMOS_UNIX_SOCKET_GROUP` | — | Group to `chgrp` the socket to. |
+| `MNEMOS_TCP_ENABLED` | `1` | `0` = no TCP listener at all. |
+| `MNEMOS_INSTANCE_ID` | `$HOSTNAME`, else `engram` | Sent to a provider wrapper as `X-Engram-Instance`. Must match `[a-z0-9-]{1,32}`. |
+| `MNEMOS_SOCKET` | — | Client-side: reach the daemon over this socket instead of host/port. |
 
 ---
 

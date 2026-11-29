@@ -13,6 +13,14 @@ pub struct MnemosConfig {
     pub stimulation: StimulationConfig,
     #[serde(default)]
     pub consolidation: ConsolidationConfig,
+    #[serde(default)]
+    pub artifacts: ArtifactsConfig,
+    #[serde(default)]
+    pub documents: DocumentsConfig,
+    #[serde(default)]
+    pub decisions: DecisionsConfig,
+    #[serde(default)]
+    pub transport: TransportConfig,
 }
 
 impl MnemosConfig {
@@ -30,6 +38,10 @@ impl MnemosConfig {
             llm: LlmConfig::from_env(),
             stimulation: StimulationConfig::default(),
             consolidation: ConsolidationConfig::default(),
+            artifacts: ArtifactsConfig::from_env(),
+            documents: DocumentsConfig::from_env(),
+            decisions: DecisionsConfig::from_env(),
+            transport: TransportConfig::from_env(),
         })
     }
 }
@@ -146,6 +158,14 @@ fn parse_bool_env(name: &str, default: bool) -> bool {
     std::env::var(name).ok().map_or(default, |v| {
         matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
     })
+}
+
+/// Parse a numeric env var, falling back on unset or malformed input.
+fn parse_num_env<T: std::str::FromStr>(name: &str, default: T) -> T {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.trim().parse::<T>().ok())
+        .unwrap_or(default)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -326,6 +346,227 @@ impl Default for ConsolidationConfig {
     }
 }
 
+/// File/artifact storage (§docs/documents-artifacts-and-feed Part B, F).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArtifactsConfig {
+    /// `MNEMOS_ARTIFACTS`: `0` disables the endpoints and `POST /attach`.
+    pub enabled: bool,
+    /// `MNEMOS_ARTIFACTS_DIR`. Empty = `$MNEMOS_DATA_ROOT/artifacts`, resolved lazily.
+    pub dir: String,
+    /// `MNEMOS_ARTIFACTS_MAX_BYTES`: per-file ceiling (default 256 MiB).
+    pub max_bytes: i64,
+    /// `MNEMOS_ARTIFACTS_ALLOW_EXTERNAL`: allow `storage=file` links to absolute paths.
+    pub allow_external: bool,
+    /// `MNEMOS_ARTIFACTS_ROOTS`: comma-separated allowed absolute roots for `storage=file`.
+    pub roots: Vec<String>,
+    /// `MNEMOS_ARTIFACTS_ALLOW_SERVER_PATH`: allow `POST /attach` to read a server-side path.
+    pub allow_server_path: bool,
+    /// `MNEMOS_ARTIFACTS_INLINE_TEXT_BYTES`: cap for `artifact info --with-text`.
+    pub inline_text_bytes: usize,
+    /// `MNEMOS_ARTIFACTS_EXPOSE_LOCAL_PATH`: expose the on-disk path to local agents.
+    pub expose_local_path: bool,
+}
+
+impl Default for ArtifactsConfig {
+    fn default() -> Self {
+        Self::from_env()
+    }
+}
+
+impl ArtifactsConfig {
+    /// Load artifact settings from env; defaults keep artifacts on at 256 MiB per file.
+    #[must_use]
+    pub fn from_env() -> Self {
+        let roots = std::env::var("MNEMOS_ARTIFACTS_ROOTS")
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        Self {
+            enabled: parse_bool_env("MNEMOS_ARTIFACTS", true),
+            dir: std::env::var("MNEMOS_ARTIFACTS_DIR").unwrap_or_default(),
+            max_bytes: parse_num_env("MNEMOS_ARTIFACTS_MAX_BYTES", 268_435_456),
+            allow_external: parse_bool_env("MNEMOS_ARTIFACTS_ALLOW_EXTERNAL", false),
+            roots,
+            allow_server_path: parse_bool_env("MNEMOS_ARTIFACTS_ALLOW_SERVER_PATH", false),
+            inline_text_bytes: parse_num_env("MNEMOS_ARTIFACTS_INLINE_TEXT_BYTES", 8192),
+            expose_local_path: parse_bool_env("MNEMOS_ARTIFACTS_EXPOSE_LOCAL_PATH", false),
+        }
+    }
+
+    /// Effective artifact directory (config dir, else `<data_root>/artifacts`).
+    #[must_use]
+    pub fn effective_dir(&self, storage: &StorageConfig) -> std::path::PathBuf {
+        if self.dir.trim().is_empty() {
+            std::path::Path::new(&storage.data_root).join("artifacts")
+        } else {
+            std::path::PathBuf::from(&self.dir)
+        }
+    }
+}
+
+/// Document/feed behaviour (§docs/documents-artifacts-and-feed B6).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocumentsConfig {
+    /// `MNEMOS_DOCUMENT_MAX_CHUNKS`: hard cap on chunks per document; refuses, never truncates.
+    pub max_chunks: i64,
+    /// `MNEMOS_SEQ_FLAT`: `1` = old flat `sequential_chain` shape (compat window).
+    pub seq_flat: bool,
+}
+
+impl Default for DocumentsConfig {
+    fn default() -> Self {
+        Self::from_env()
+    }
+}
+
+impl DocumentsConfig {
+    /// Load document settings from env; there are deliberately no chunk-size knobs.
+    #[must_use]
+    pub fn from_env() -> Self {
+        Self {
+            max_chunks: parse_num_env("MNEMOS_DOCUMENT_MAX_CHUNKS", 4096),
+            seq_flat: parse_bool_env("MNEMOS_SEQ_FLAT", false),
+        }
+    }
+}
+
+/// Decision-provider settings (§docs/multi-domain-and-decision-architecture B2).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DecisionsConfig {
+    /// `MNEMOS_DECISION_CONFIG`: path to a `TOML`/`JSON` provider registry; empty = env-only.
+    pub config_path: String,
+    /// `MNEMOS_DECISION_BASE_URL`: `http://` or `http+unix://` endpoint of the env-only provider.
+    pub base_url: String,
+    /// `MNEMOS_DECISION_MODEL`: model name for the env-only provider.
+    pub model: String,
+    /// `MNEMOS_DECISION_API_KEY`: bearer token for the env-only provider.
+    pub api_key: String,
+    /// `MNEMOS_DECISION_TIMEOUT_MS`: per-request timeout in ms (default 8000).
+    pub timeout_ms: u64,
+    /// `MNEMOS_DECISION_MAX_RETRIES`: transient-failure retries (default 2).
+    pub max_retries: u32,
+    /// Circuit-breaker failure threshold (default 5; file-only).
+    pub circuit_failures: u32,
+    /// Circuit-breaker reset delay in ms (default 30000; file-only).
+    pub circuit_reset_ms: u64,
+    /// `MNEMOS_DECISION_CACHE_PATH`: empty = `$data_root/decision-cache.jsonl`.
+    pub cache_path: String,
+    /// `MNEMOS_DECISION_CACHE_TTL_SECS`: cache entry lifetime (default 86400).
+    pub cache_ttl_secs: u64,
+    /// Maximum cached decisions (default 200000; file-only).
+    pub cache_max_entries: u64,
+    /// `MNEMOS_DECISION_ENABLED`: unset = enabled iff `base_url` is set. Disabled means every
+    /// decision returns the documented default and the engine stays fully functional (degraded).
+    pub enabled: bool,
+}
+
+impl Default for DecisionsConfig {
+    fn default() -> Self {
+        Self::from_env()
+    }
+}
+
+impl DecisionsConfig {
+    /// Load decision settings from env; a missing base URL leaves decisions disabled.
+    #[must_use]
+    pub fn from_env() -> Self {
+        let base_url = std::env::var("MNEMOS_DECISION_BASE_URL").unwrap_or_default();
+        let enabled = parse_bool_env("MNEMOS_DECISION_ENABLED", !base_url.is_empty());
+        Self {
+            config_path: std::env::var("MNEMOS_DECISION_CONFIG").unwrap_or_default(),
+            base_url,
+            model: std::env::var("MNEMOS_DECISION_MODEL").unwrap_or_default(),
+            api_key: std::env::var("MNEMOS_DECISION_API_KEY").unwrap_or_default(),
+            timeout_ms: parse_num_env("MNEMOS_DECISION_TIMEOUT_MS", 8000),
+            max_retries: parse_num_env("MNEMOS_DECISION_MAX_RETRIES", 2),
+            circuit_failures: 5,
+            circuit_reset_ms: 30_000,
+            cache_path: std::env::var("MNEMOS_DECISION_CACHE_PATH").unwrap_or_default(),
+            cache_ttl_secs: parse_num_env("MNEMOS_DECISION_CACHE_TTL_SECS", 86_400),
+            cache_max_entries: 200_000,
+            enabled,
+        }
+    }
+}
+
+/// Inbound interface and instance identity (§docs/interfaces-and-airgapped-containers).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TransportConfig {
+    /// `MNEMOS_UNIX_SOCKET`: socket to listen on; empty = TCP only (today's behaviour).
+    pub unix_socket: String,
+    /// `MNEMOS_UNIX_SOCKET_MODE`: octal mode string, e.g. `0660`.
+    pub unix_socket_mode: String,
+    /// `MNEMOS_UNIX_SOCKET_GROUP`: optional group to chgrp the socket to.
+    pub unix_socket_group: String,
+    /// `MNEMOS_TCP_ENABLED`: `0` = no TCP listener at all.
+    pub tcp_enabled: bool,
+    /// `MNEMOS_INSTANCE_ID`: stable id sent to the wrapper as `X-Engram-Instance`.
+    pub instance_id: String,
+    /// `MNEMOS_SOCKET`: client-side socket to reach the daemon, overriding host/port.
+    pub client_socket: String,
+}
+
+impl Default for TransportConfig {
+    fn default() -> Self {
+        Self::from_env()
+    }
+}
+
+impl TransportConfig {
+    /// Load transport settings from env; default keeps the current TCP-only listener.
+    #[must_use]
+    pub fn from_env() -> Self {
+        let instance_id = std::env::var("MNEMOS_INSTANCE_ID")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                std::env::var("HOSTNAME")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or_else(|| "engram".to_string());
+        let instance_id = if is_valid_instance_id(&instance_id) {
+            instance_id
+        } else {
+            // A bad slug silently breaks wrapper attribution — reject it at load.
+            eprintln!(
+                "invalid instance id {instance_id:?}: expected [a-z0-9-]{{1,32}}; using \"engram\""
+            );
+            "engram".to_string()
+        };
+        Self {
+            unix_socket: std::env::var("MNEMOS_UNIX_SOCKET").unwrap_or_default(),
+            unix_socket_mode: std::env::var("MNEMOS_UNIX_SOCKET_MODE").unwrap_or_default(),
+            unix_socket_group: std::env::var("MNEMOS_UNIX_SOCKET_GROUP").unwrap_or_default(),
+            tcp_enabled: parse_bool_env("MNEMOS_TCP_ENABLED", true),
+            instance_id,
+            client_socket: std::env::var("MNEMOS_SOCKET").unwrap_or_default(),
+        }
+    }
+}
+
+/// Parse an octal mode string like `0660`. `None` on invalid input.
+#[must_use]
+pub fn parse_octal_mode(raw: &str) -> Option<u32> {
+    let t = raw.trim().trim_start_matches("0o");
+    u32::from_str_radix(t, 8).ok().filter(|m| *m <= 0o7777)
+}
+
+/// Validate an instance id slug (`[a-z0-9-]{1,32}`, no leading/trailing dash).
+#[must_use]
+pub fn is_valid_instance_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 32
+        && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !id.starts_with('-')
+        && !id.ends_with('-')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -389,5 +630,98 @@ mod tests {
     fn http_never_falls_back() {
         let cfg = StorageConfig { backend: StorageBackend::Http, ..disk_cfg() };
         assert_eq!(cfg.effective_backend(), StorageBackend::Http);
+    }
+
+    #[test]
+    fn artifacts_defaults() {
+        let cfg = ArtifactsConfig::default();
+        assert!(cfg.enabled);
+        assert!(cfg.dir.is_empty());
+        assert_eq!(cfg.max_bytes, 268_435_456);
+        assert!(!cfg.allow_external);
+        assert!(cfg.roots.is_empty());
+        assert!(!cfg.allow_server_path);
+        assert_eq!(cfg.inline_text_bytes, 8192);
+        assert!(!cfg.expose_local_path);
+    }
+
+    #[test]
+    fn documents_defaults() {
+        let cfg = DocumentsConfig::default();
+        assert_eq!(cfg.max_chunks, 4096);
+        assert!(!cfg.seq_flat);
+    }
+
+    #[test]
+    fn decisions_defaults() {
+        let cfg = DecisionsConfig::default();
+        assert!(cfg.config_path.is_empty());
+        assert!(cfg.base_url.is_empty());
+        assert!(cfg.model.is_empty());
+        assert!(cfg.api_key.is_empty());
+        assert_eq!(cfg.timeout_ms, 8000);
+        assert_eq!(cfg.max_retries, 2);
+        assert_eq!(cfg.circuit_failures, 5);
+        assert_eq!(cfg.circuit_reset_ms, 30_000);
+        assert!(cfg.cache_path.is_empty());
+        assert_eq!(cfg.cache_ttl_secs, 86_400);
+        assert_eq!(cfg.cache_max_entries, 200_000);
+    }
+
+    #[test]
+    fn decisions_default_disabled_without_base_url() {
+        let cfg = DecisionsConfig::default();
+        assert!(cfg.base_url.is_empty());
+        assert!(!cfg.enabled);
+    }
+
+    #[test]
+    fn transport_defaults() {
+        let cfg = TransportConfig::default();
+        assert!(cfg.unix_socket.is_empty());
+        assert!(cfg.unix_socket_mode.is_empty());
+        assert!(cfg.unix_socket_group.is_empty());
+        assert!(cfg.tcp_enabled);
+        assert!(is_valid_instance_id(&cfg.instance_id));
+        assert!(cfg.client_socket.is_empty());
+    }
+
+    #[test]
+    fn octal_mode_parsing() {
+        assert_eq!(parse_octal_mode("0660"), Some(0o660));
+        assert_eq!(parse_octal_mode("0o660"), Some(0o660));
+        assert_eq!(parse_octal_mode(""), None);
+        assert_eq!(parse_octal_mode("abc"), None);
+        assert_eq!(parse_octal_mode("9999"), None);
+    }
+
+    #[test]
+    fn instance_id_validation() {
+        assert!(is_valid_instance_id("engram-a1b2"));
+        let too_long = "a".repeat(33);
+        for bad in ["Engram", "-a", "a-", "a b", "", too_long.as_str()] {
+            assert!(!is_valid_instance_id(bad), "accepted bad id {bad:?}");
+        }
+    }
+
+    #[test]
+    fn artifacts_effective_dir() {
+        let storage = disk_cfg();
+        let default_dir = ArtifactsConfig {
+            dir: String::new(),
+            ..ArtifactsConfig::default()
+        };
+        assert_eq!(
+            default_dir.effective_dir(&storage),
+            std::path::PathBuf::from("./data/helix/artifacts")
+        );
+        let explicit_dir = ArtifactsConfig {
+            dir: "custom/artifacts".to_string(),
+            ..ArtifactsConfig::default()
+        };
+        assert_eq!(
+            explicit_dir.effective_dir(&storage),
+            std::path::PathBuf::from("custom/artifacts")
+        );
     }
 }
