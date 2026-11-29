@@ -2,7 +2,7 @@
 
 **Wave:** A · **Owns:** `crates/mnemos-cli` (setup), `crates/mnemos-app` · **Depends on:** WP-01
 
-**Produces:** `ensure_indexes(dim)` + versioned stamp; nine indexes
+**Produces:** `ensure_indexes(dim)` + versioned stamp; ten indexes
 
 ---
 
@@ -56,10 +56,19 @@ Required set for this plan:
 | `Artifact.description` | text | 04 `find` |
 | `Artifact.sha256` | equality | 04 dedupe |
 | `Artifact.domain` | equality | 04 scoped `find` |
-| `Concept.domain` + `name` | equality | 07 scoped concept lookup |
+| `Concept.name` | equality | 07 scoped concept lookup |
+| `Concept.domain` | equality | 07 scoped concept lookup |
 
-**`Concept(name, domain)` is the one that must not be skipped.** Without it, every scoped
-concept lookup scans the label, and ingest cost grows with the concept count.
+**`Concept` needs two indexes, not one.** Verified in
+`__vendors/helix-db/crates/ast/src/index.rs:57-120`: `IndexSpec::NodeEquality` indexes
+**one** property per spec (`{label, property, unique}`). There is no composite/multi-property
+index. So `(domain, name)` uniqueness is enforced by the *write path* (lookup-then-create at
+`mnemos-ingestion/src/lib.rs:266-299`), and the indexes just make both halves of that lookup
+fast. Do not attempt a `(domain,name)` spec — it does not exist.
+
+**`Concept.name` is the one that must not be skipped.** Without it, every scoped concept
+lookup scans the label, and ingest cost grows with the concept count. It is also
+pre-existing behaviour: today's unscoped lookup relies on the same scan.
 
 ## ADD — stamp versioning
 
@@ -123,15 +132,16 @@ Keep the current ordering guarantee: **bind before opening storage**
 2. Stamp missing → runs; stamp present with the current version → skips (assert via a
    counting wrapper).
 3. Stamp with a different `dim` → startup refuses with a message naming both values.
-4. `Concept` scoped lookup uses the index: on a 10k-concept fixture, lookup latency is
-   measurable below a full scan (assert on a query plan counter if available, else on a
-   generous wall-clock bound — and mark it `#[ignore]` for CI if it is flaky).
+4. `Concept` scoped lookup uses the indexes: on a 10k-concept fixture, a lookup by
+   `(domain, name)` is measurably faster than a full scan. Assert on a query plan counter if
+   one is available; otherwise a generous wall-clock bound, marked `#[ignore]` for CI if it
+   is flaky.
 5. `backfill-domain --dry-run` reports the count and writes nothing.
 6. Ephemeral backend runs setup every boot with no stamp file created.
 
 ## Acceptance
 
-- [ ] all nine indexes exist after setup
+- [ ] all ten indexes exist after setup
 - [ ] upgrade path re-runs setup once, guarded by version
 - [ ] dim mismatch fails loudly before serving
 - [ ] no correctness dependency on the backfill

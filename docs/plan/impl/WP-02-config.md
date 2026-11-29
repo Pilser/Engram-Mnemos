@@ -268,9 +268,35 @@ instead of bloating it.
 
 ## Handoff note
 
-_Not started. Filled by the implementing agent on completion; append, do not replace._
+_Built 2026-11-30, CI run `46318578111` (workspace check green)._
 
 **Landed:**
-**Tests:**
+- `MnemosConfig` gains `artifacts`, `documents`, `decisions`, `transport`, all
+  `#[serde(default)]` and wired into `from_env()`.
+- `ArtifactsConfig` with a lazy `effective_dir(&StorageConfig)` — resolves the data root at
+  call time, so a rewritten `data_root` does not leave a stale absolute path.
+- `DocumentsConfig` (`max_chunks`, `seq_flat`). No chunk-size knobs, per the design.
+- `DecisionsConfig` — `enabled` defaults to `!base_url.is_empty()`, so a fresh install is
+  not silently "degraded".
+- `TransportConfig` — socket path/mode/group, `tcp_enabled`, `instance_id`, `client_socket`.
+- `parse_octal_mode`, `is_valid_instance_id`, private `parse_num_env`.
+- `.env.example` gained four annotated blocks; `README.md` gained an
+  `## Artifacts & transport` section (main added it — the subagent correctly refused to
+  edit README, which was out of its scope).
+
+**Tests:** 9 added (all pure — no process-env mutation, which would race across the
+harness). Defaults, octal parsing, instance-id validation, `effective_dir`, and the
+decisions-disabled-without-base-url rule.
+
 **Deviations from this doc:**
-**Opened:** (CR-nnn / BUG-nnn, or none)
+- `circuit_failures`, `circuit_reset_ms`, `cache_max_entries` have **no env vars** — the work
+  order did not name any, so they are file-only in `MNEMOS_DECISION_CONFIG`. Env keeps a
+  single provider simple.
+- `client_socket` reads `MNEMOS_SOCKET`, taken from
+  `docs/interfaces-and-airgapped-containers.md` §2.3. The work order did not name it.
+- An invalid `MNEMOS_INSTANCE_ID` prints a warning and falls back to `"engram"` rather than
+  failing startup, because `from_env` is infallible throughout this file. `is_valid_instance_id`
+  is exported so WP-13 can choose strict validation instead.
+- Test 6 from the plan (in-process env override) was omitted: env-mutating tests race.
+
+**Opened:** none.

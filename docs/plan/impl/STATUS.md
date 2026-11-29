@@ -12,9 +12,9 @@ Legend: `todo` · `in flight` · `review` · `done` · `blocked`
 
 | WP | Slices | Status | Owner | Notes |
 |---|---|---|---|---|
-| WP-01 Core types | T-1 | **done** | worker / hy4-flash-free | CI green `46314668887`: check + 10 tests. All types landed; 4 downstream literals fixed without defaulting. |
-| WP-02 Config | T-2 | todo | — | unblocked |
-| WP-03 Indexes | T-3 | todo | — | unblocked |
+| WP-01 Core types | T-1 | **done** | worker / hy4-flash-free | CI `46314668887` green. All types landed; 4 downstream literals fixed by propagation. |
+| WP-02 Config | T-2 | **done** | worker / hy4-flash-free | CI `46318578111` green (workspace check). 4 config structs, 14 tests, `.env.example` + README section. |
+| WP-03 Indexes | T-3 | todo | — | next; note `Concept` needs two single-property indexes |
 
 **Wave A exit:** `cargo check` green, legacy fixture parses, `ping`-level behaviour
 unchanged, `ensure_indexes` creates all nine.
