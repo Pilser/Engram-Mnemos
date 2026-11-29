@@ -73,6 +73,25 @@ attributed to a single change.
 If a subagent's change breaks a crate it never opened, assign the fix to whoever owns the
 broken crate and say which change caused it.
 
+## Code layout: 500 lines max per file
+
+No file may exceed **500 lines**. If it does, split it by concern. A single `lib.rs` holding
+everything is not acceptable — it defeats module boundaries and makes review impossible.
+
+Structure a crate like this once it grows:
+
+```text
+src/lib.rs          re-exports + `mod` declarations only (target < 80 lines)
+src/<concern>.rs    one concern per file: types, queries, validation, the main type
+src/<concern>/…     sub-modules when a concern needs its own split
+```
+
+For a crate with DB queries, keep `#[query]` fns in their own module — they are mechanical and
+swamp everything else if inline.
+
+When a file crosses 500 lines while you are editing it, split it in the same change. Do not
+defer it: the next agent will add to the biggest file, because that is where it already is.
+
 ## Adding a crate
 
 1. Add it to `members` in the root `Cargo.toml`.
