@@ -750,7 +750,7 @@ fn build_request_body(model: &str, req: &DecisionRequest) -> Result<Value> {
     Ok(Value::Object(body))
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 struct WireUsage {
     #[serde(default)]
     input_tokens: u64,
@@ -1103,10 +1103,10 @@ impl Gateway {
             // request alias used in the key.
             let answered_by = answers
                 .first()
-                .map_or(self.model.as_str(), |answer| answer.model_version.as_str());
+                .map_or_else(|| self.model.as_str(), |answer| answer.model_version.as_str());
             // Best-effort persistence: a cache write failure must not discard
             // answers the provider already returned.
-            let _ = cache.put(key, req.kind.as_str(), answered_by, &answers);
+            let _ = cache.put(&key, req.kind.as_str(), answered_by, &answers);
         }
         mnemos_telemetry::global().record_with_latency(
             "mnemos-decision-gateway",
