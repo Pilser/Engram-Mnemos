@@ -50,16 +50,31 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="check the proxy and path routing without touching Engram",
     )
+    parser.add_argument(
+        "--require-keyless",
+        action="store_true",
+        help="fail if this process holds a provider key; run the harness with "
+        "--proxy-socket and blank keys to assert isolation",
+    )
     args = parser.parse_args(argv)
 
     report = Report()
+
+    # `--require-keyless`: this harness process should hold no provider key.
+    # It used to be gated on `--proxy-only`, which returns before the Engram
+    # section ever runs -- so the check that proves the whole point never
+    # executed in the run that mattered.
+    if args.require_keyless:
+        from .proxy_checks import check_environment_is_keyless
+
+        check_environment_is_keyless(report)
 
     if args.proxy_socket or args.proxy_only:
         from deploy.proxy.config import load
 
         proxy_socket = args.proxy_socket or str(load().listen_socket)
         print(f"proxy  -> {proxy_socket}")
-        run_proxy_checks(proxy_socket, report, engram_env=args.proxy_only)
+        run_proxy_checks(proxy_socket, report, engram_env=False)
         if args.proxy_only:
             return report.summary()
 

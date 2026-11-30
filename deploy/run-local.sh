@@ -94,6 +94,12 @@ cmd_up() {
     MNEMOS_SOCKET="$ENGRAM_SOCKET"
     MNEMOS_BACKEND="${MNEMOS_BACKEND:-memory}"
     MNEMOS_TELEMETRY="${MNEMOS_TELEMETRY:-1}"
+    # The embedded Helix engine posts query events to
+    # telemetry.helix-db.com/v1/events on its own. Values are redacted (a
+    # canary never appeared), but it is still a fourth-vendor egress from the
+    # process that is supposed to only ever dial the proxy. `off` is the
+    # documented switch (`HELIX_TELEMETRY_LEVEL`, metrics/src/cli/config.rs).
+    HELIX_TELEMETRY_LEVEL=off
     OPENAI_BASE_URL="http+unix://$PROXY_SOCKET?host=localhost"
     EMBEDDING_BASE_URL="http+unix://$PROXY_SOCKET?host=localhost"
     MNEMOS_DECISION_BASE_URL="http+unix://$PROXY_SOCKET?host=localhost"

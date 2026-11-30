@@ -96,8 +96,16 @@ impl OpenAiEmbeddingProvider {
             Err(TransportError::Http { status, body }) => {
                 Err(MnemosError::Embedding(format!("HTTP {status}: {body}")))
             }
-            Err(TransportError::Unreachable(message)) => Err(MnemosError::Http(message)),
-            Err(TransportError::Decode(message)) => Err(MnemosError::Http(message)),
+            // Both of these are failures of *this* step. Reporting them as bare
+            // `http: ...` made an unreachable embedding server
+            // indistinguishable from a graph-query failure, so an operator
+            // could not tell which dependency was down.
+            Err(TransportError::Unreachable(message)) => {
+                Err(MnemosError::Embedding(format!("unreachable: {message}")))
+            }
+            Err(TransportError::Decode(message)) => {
+                Err(MnemosError::Embedding(format!("decode: {message}")))
+            }
         }
     }
 

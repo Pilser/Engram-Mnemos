@@ -4,10 +4,25 @@ use crate::IngestionPipeline;
 use async_trait::async_trait;
 use helix_db::dsl::prelude::*;
 use mnemos_core::{ExtractedConcept, Result, DOMAIN_UNSORTED};
-use mnemos_ml_trait::{ConceptExtractor, EmotionalTagger, ImportanceScorer};
+use mnemos_embedding_trait::EmbeddingProvider;use mnemos_ml_trait::{ConceptExtractor, EmotionalTagger, ImportanceScorer};
 use mnemos_storage::Storage;
 use mnemos_testkit::{test_store, FixedEmbedder, TEST_EMBEDDING_DIM};
 use serde_json::Value;
+
+/// Candidate engrams a duplicate ingest would be compared against.
+///
+/// Calls the dedupe candidate query directly, so a test can assert that the
+/// search *found* the existing memory rather than inferring it from a write.
+async fn dedupe_candidates(storage: &Storage, text: &str, domain: &str) -> Vec<u64> {
+    let embedder = FixedEmbedder::new(TEST_EMBEDDING_DIM);
+    let embedding = embedder.embed(text).await.expect("embed");
+    crate::dedupe::candidates(storage, &embedding, domain)
+        .await
+        .expect("candidates")
+        .into_iter()
+        .map(|candidate| candidate.id)
+        .collect()
+}
 
 struct FixedTagger;
 struct FixedScorer;
@@ -149,4 +164,15 @@ async fn c8_dedupe_is_non_destructive() {
 
     assert_eq!(episode_raw(&storage, first).await, before, "episode_raw was rewritten");
     assert_eq!(episode_raw(&storage, second).await, text);
+
+    // The check above passes even when dedupe never fires: a second, unrelated
+    // engram also leaves the first one's text alone. Assert the detection, not
+    // just the non-destruction -- the candidate query used to push a `domain`
+    // predicate into the vector search, which returned nothing, so every ingest
+    // looked new and this test was green anyway.
+    let linked = dedupe_candidates(&storage, text, DOMAIN_UNSORTED).await;
+    assert!(
+        !linked.is_empty(),
+        "an identical engram exists in this domain; dedupe must find at least one candidate"
+    );
 }

@@ -52,10 +52,20 @@ def check_degraded_decisions(client: EngramClient, report: Report) -> None:
 
 
 def check_recall_without_decisions(client: EngramClient, report: Report) -> None:
-    report.section("11. recall survives a dead decision provider")
-    status, body = client.cli(command="recall", query="water boil temperature", limit=3)
-    if not report.response("recall still answers", status, body):
+    report.section("11. recall survives a dead provider")
+    # `domain` matters: without it the scope admits only `shared`, the ingested
+    # memory is in `unsorted`, and an empty result is indistinguishable from a
+    # broken embedding leg. The previous version passed for that reason and
+    # never exercised the failure it claimed to cover.
+    status, body = client.cli(
+        command="recall", query="water boil temperature", limit=3, domain="unsorted"
+    )
+    # The contract is "never fail a recall because an API is down". An error
+    # here is the failure; an empty list is an acceptable degraded answer.
+    if status >= 500 or (isinstance(body, dict) and body.get("ok") is False):
+        report.fail("recall answers even with a dead provider", f"HTTP {status} {body!r}")
         return
+    report.ok("recall answers even with a dead provider")
     data = unwrap(body) or {}
     results = data.get("results") if isinstance(data, dict) else None
     report.check(
@@ -63,10 +73,12 @@ def check_recall_without_decisions(client: EngramClient, report: Report) -> None
         isinstance(results, list),
         f"{type(results).__name__}",
     )
-    report.info(
-        "note",
-        "CRR-only ordering is the degraded contract; it must not be an error path",
-    )
+    if isinstance(results, list) and not results:
+        report.info(
+            "degraded recall",
+            "empty is the honest answer: without a query embedding no similarity "
+            "can be computed, and Engram has no text index to fall back to",
+        )
 
 
 def run_degraded_flow(client: EngramClient, report: Report) -> None:

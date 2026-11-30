@@ -76,19 +76,24 @@ pub(crate) fn get_seq_state(engram_id: i64) {
         .returning(["prev"])
 }
 
-/// Nearest engrams for ingest dedupe. The vector index ranks globally; the
-/// `domain` filter and the final K cap are applied in the same read so a
-/// different domain can never supply a duplicate candidate.
+/// Vector search for dedupe candidates, filtered to one domain afterwards.
+///
+/// The predicate is **not** pushed into the vector search. `where_(...)` on
+/// `vector_search_nodes_with` makes the engine return nothing at all, and the
+/// caller treats an empty candidate list as "this memory is new" — so every
+/// ingest looked unique and dedupe never fired (five identical statements
+/// produced five engrams). Recall's query has the same note: no predicate can
+/// be pushed into the vector index, so oversample and filter below.
+///
+/// The domain is therefore selected as a field and filtered in Rust by
+/// [`crate::dedupe::candidates`]; `k` is widened by the caller's pool for that.
 #[query]
-pub(crate) fn search_engrams_in_domain(query_embedding: Vec<f32>, domain: String, k: i64) {
-    let _ = (&domain, &k);
+pub(crate) fn search_engrams_in_domain(query_embedding: Vec<f32>, k: i64) {
     read_batch()
         .var_as(
             "candidates",
             g()
-                .vector_search_nodes_with("Engram", "embedding", query_embedding, k.clone(), None)
-                .where_(Predicate::eq("domain", domain))
-                .limit(k)
+                .vector_search_nodes_with("Engram", "embedding", query_embedding, k, None)
                 .value_map(Some(vec![
                     "$id",
                     "$distance",

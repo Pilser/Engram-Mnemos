@@ -47,6 +47,22 @@ impl RetrievalPipeline {
         // Pick up a retrained model without restarting the daemon.
         self.maybe_reload_reranker();
         // Step 1: embed the query client-side (no server-side Embed()).
+        //
+        // A failure here used to return `Err`, so an unreachable embedding
+        // provider failed the whole recall. That contradicts the documented
+        // contract ("Never fail a recall because an API is down") in four
+        // places, and matches what the test rig observed:
+        //
+        //     recall -> {"error": "http: unix socket ... Connection refused"}
+        //
+        // There is no cheaper path: without a query embedding no similarity can
+        // be computed, and `Engram` has no text index to fall back to. Returning
+        // the newest memories instead would present *irrelevant* rows as
+        // results, which is worse than nothing. So degrade honestly: empty
+        // results, flagged, and let the caller answer "I don't know" from a
+        // state it can actually see -- instead of an error that looks like
+        // Engram is broken.
+        self.last_recall_degraded = false;
         let query_embedding = match self.embedder.embed(query).await {
             Ok(v) => v,
             Err(e) => {
@@ -54,9 +70,10 @@ impl RetrievalPipeline {
                     "mnemos-retrieval",
                     "recall",
                     false,
-                    &format!("embed: {e}"),
+                    &format!("embed: {e}; recall degraded to empty"),
                 );
-                return Err(e);
+                self.last_recall_degraded = true;
+                return Ok(Vec::new());
             }
         };
 

@@ -42,12 +42,12 @@ pub(crate) async fn candidates(
     embedding: &[f32],
     domain: &str,
 ) -> mnemos_core::Result<Vec<DedupeCandidate>> {
-    let request = search_engrams_in_domain(
-        embedding.to_vec(),
-        domain.to_string(),
-        DEDUPE_SEARCH_POOL,
-    )
-    .map_err(storage_error)?;
+    // The vector search cannot take a domain predicate (see
+    // `search_engrams_in_domain`), so widen the pool and filter here: the
+    // nearest neighbours of a memory in another domain must not consume the
+    // dedupe window.
+    let request = search_engrams_in_domain(embedding.to_vec(), DEDUPE_SEARCH_POOL)
+        .map_err(storage_error)?;
     let response: Value = storage
         .client()
         .query(request)
@@ -61,6 +61,15 @@ pub(crate) async fn candidates(
     };
     let found: Vec<DedupeCandidate> = rows
         .iter()
+        .filter(|row| {
+            // A missing domain is a legacy row and belongs to `shared`, which
+            // is exactly what the predicate compared against before.
+            let candidate = row
+                .get("domain")
+                .and_then(Value::as_str)
+                .unwrap_or(mnemos_core::DOMAIN_SHARED);
+            candidate == domain
+        })
         .filter_map(|row| {
             let id = row.get("$id").and_then(json_id)?;
             Some(DedupeCandidate {

@@ -94,8 +94,14 @@ pub(crate) async fn execute_cli_value(
             let seq_pos = get_u64(req, "seq_pos")
                 .or_else(|| get_u64(req, "pos"))
                 .map(|v| v as i64);
+            // `domain` is accepted here and was silently dropped: a caller that
+            // named a domain got its memory in `unsorted` with HTTP 200 and no
+            // warning, and then could not recall it with that domain.
+            let domain = get_str(req, "domain");
             let res = if let Some(pid) = prev_id {
                 cli.ingest_sequential(text, Some(pid), seq_pos).await
+            } else if let Some(domain) = domain.as_deref() {
+                cli.ingest_with_domain(text, Some(domain)).await
             } else {
                 cli.ingest(text).await
             };
