@@ -361,48 +361,42 @@ pub(crate) fn parse_response(value: &Value, req: &DecisionRequest) -> Result<(Ve
 
 /// The System One endpoint for a configured base URL.
 ///
-/// The base URL is a *deployment* value and may already carry a path:
-/// `https://api.typesafe.ai`, `https://api.inceptionlabs.ai/v1`, or a local
-/// `http+unix://...?host=x`. Appending `/v1/systemone` unconditionally sent
-/// `https://api.inceptionlabs.ai/v1/decisions/v1/systemone` and 404'd, which
-/// looked exactly like "the vendor is down" rather than "the URL is wrong".
+/// The base URL is a *deployment* value, and providers disagree about the path,
+/// so this cannot be derived:
 ///
-/// So the suffix depends on what the base already names:
+/// | `MNEMOS_DECISION_BASE_URL`                     | endpoint                     | verified |
+/// |------------------------------------------------|------------------------------|----------|
+/// | `https://api.typesafe.ai`                       | `{base}/v1/systemone`        | 200      |
+/// | `https://api.inceptionlabs.ai/v1`               | `{base}/systemone`           | 200      |
+/// | `https://api.inceptionlabs.ai/v1/decisions`     | `{base}`  (no suffix)        | 200      |
+/// | `.../v1/decisions/systemone`                    | 404 — does not exist         | 404      |
 ///
-/// - socket URL → `/v1/systemone`
-/// - origin only, or any path without `v1` → `/v1/systemone`
-/// - path that already ends in a `v1` segment → `/systemone`
+/// So the rule is: append `/v1/systemone` only when the base is a bare origin,
+/// and otherwise use the base exactly as configured. A base with a path is the
+/// caller naming the endpoint; guessing a suffix onto it produced
+/// `/v1/decisions/v1/systemone`, then `/v1/decisions/systemone` -- both 404,
+/// both indistinguishable from a provider outage.
 ///
-/// The suffix is always appended at the **end**, even when the base carries a
-/// `?host=` query. `ProviderHttpTransport` strips `base_url` as a literal
-/// prefix to recover the request path, so a URL that inserts anything before
-/// the query stops being a prefix match and is sent as an absolute URI — the
-/// exact bug the origin-form test exists to catch.
+/// Socket bases keep the suffix appended at the end so the base stays a literal
+/// prefix, which `ProviderHttpTransport` relies on to recover the request path.
 #[must_use]
 pub fn systemone_url(base_url: &str) -> String {
     let base = base_url.trim().trim_end_matches('/');
-    let socket = base.starts_with("http+unix://") || base.starts_with("unix:");
-    if socket || !has_v1_segment(base) {
+    if base.starts_with("http+unix://") || base.starts_with("unix:") {
+        return format!("{base}/v1/systemone");
+    }
+    if is_origin_only(base) {
         format!("{base}/v1/systemone")
     } else {
-        format!("{base}/systemone")
+        base.to_string()
     }
 }
 
-/// Whether the URL path already contains a `v1` segment.
-fn has_v1_segment(url: &str) -> bool {
+/// Whether a URL names only a scheme and authority (`https://host`).
+fn is_origin_only(url: &str) -> bool {
     match url.split_once("://") {
-        Some((_, rest)) => match rest.split_once('/') {
-            // Drop the `?host=` query: it is not part of the path.
-            Some((_, path)) => path
-                .split('?')
-                .next()
-                .unwrap_or(path)
-                .split('/')
-                .any(|segment| segment == "v1"),
-            None => false,
-        },
-        None => false,
+        Some((_, rest)) => !rest.contains('/'),
+        None => true,
     }
 }
 
