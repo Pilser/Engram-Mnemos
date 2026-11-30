@@ -166,6 +166,33 @@ chain inside an assertion. Annotate the binding or use a typed helper closure.
 strings use `STR` / `TEXT` / `SLUG` placeholders. `<text...>` is safe; `"..."` and `[x ...]`
 are not.
 
+### Runtime traps that keep recurring
+
+**Helix index creation is asynchronous — `accepted` is not `created`.**
+
+`create_index_if_not_exists` returns `{"kind":"accepted","operation_id":…}` and the index is
+**not queryable** until a background lifecycle worker finishes building it. A caller that
+treats `accepted` as ready races the build and fails with
+`index_not_found: missing Node vector index` — intermittently, because the loser is decided
+by CPU scheduling. That is what rotating invariant failures look like.
+
+`ensure_indexes` already waits for activation (poll `get_index_operation` until
+`succeeded`); do not re-introduce a "just return after send" path. `existing_operation`
+means the same thing as `accepted` here: a build is in flight, not finished.
+
+Only `already_active` means the index is usable now.
+
+**A flaky test failing on a shared engine is not proof of a shared registry.** Before
+adding a mutex, a `static`, or a per-binary shared handle, check whether the resource is
+actually process-global. `HelixDbSource::InMemory` calls `ProcessLocalDatabaseToken::new`,
+which mints a fresh UUID **and** a fresh object store per open — the SDK asserts two
+same-name tokens do not alias. Per-test stores are isolated by construction. An earlier
+round added four successive lock designs to "fix" this and none of them was the bug.
+
+When a test failure rotates between tests, suspect an unmet *completion* contract before
+suspecting concurrency. Read the upstream contract tests: they show the intended wait.
+
+
 ## Before claiming done
 
 Main agent:

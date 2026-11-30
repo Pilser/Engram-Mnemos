@@ -40,7 +40,7 @@ unchanged, `ensure_indexes` creates all nine.
 | WP-09 Documents | O-3 | **done** | worker / hy4 (2 rounds) | CI `46324459647` green. Agent chunks; Engram stores. Daemon `/cli` handlers are WP-12. |
 | WP-10 Domains | D-4, D-5 | **done** | worker / hy4 (2 rounds) | CI green. Pre-score filtering. Consolidation sweep landed as a follow-up. |
 | WP-11a Decisions: ingest | D-6, D-7 | **done** | worker / hy4 + main | `test-all` green (`46339178656`). One batched call; dedupe non-destructive (C8). Degrades to the legacy path when no gateway is configured. |
-| WP-11b Decisions: consolid. & recall | D-8 | todo | — | needs `recall.rs` split first (489 lines, no headroom) |
+| WP-11b Decisions: consolid. & recall | D-8 | **done** | worker / hy4 + main | `test-all` green (`46359491363`). Contradiction sign gate removed (decision first, prose only >0.7); mitosis `concept_split` over HDBSCAN clusters, names only for accepted children; `memory_keep` only in the ambiguous band; recall rerank replaced by N `relevant_i` + `answerable` in one call. Reranker crate kept for evals. |
 
 ---
 
@@ -49,7 +49,7 @@ unchanged, `ensure_indexes` creates all nine.
 | WP | Slices | Status | Owner | Notes |
 |---|---|---|---|---|
 | WP-08 Provider transport | D-3 | **done** | worker / hy4 | CI green. Trait in core, impls in the gateway. **Not wired into boot yet** — WP-13 does that. |
-| WP-12 Surfaces | S-1, S-2 | todo | — | needs WP-04..WP-11 |
+| WP-12 Surfaces | S-1, S-2 | **review** | worker / hy4 + main | `/cli` arms, working artifact downloads, catalog drift guard, shared status builders in `mnemos-core` so the daemon and the HTTP mirror cannot drift. **Gap:** `find`/`attach` still have no `Cli` method, so their mirror paths stay removed. |
 | WP-13 Unix socket | S-3 | **done** | worker / hy4 | CI `46328194946` green. Daemon listens on the socket; **`try_daemon` still uses TCP** — client routing is WP-12/14. |
 
 ---
@@ -58,7 +58,7 @@ unchanged, `ensure_indexes` creates all nine.
 
 | WP | Slices | Status | Owner | Notes |
 |---|---|---|---|---|
-| WP-14 Telemetry & status | S-4 | todo | — | needs WP-10..WP-13 |
+| WP-14 Telemetry & status | S-4 | **done** | worker / hy4 + main | `test-all` green (`46359491363`). Additive `status` payload (decisions/indexes/artifacts/transport + top-level `degraded`), `incr`/`gauge`/`snapshot`, `GatewayStatus`. `/health` untouched: DB-free, provider-free. **Gap:** the two legacy embedding/LLM reachability probes still block up to 8s each — cached state should replace them. |
 | WP-15 Testing & gates | S-5 | **done** | worker / hy4 | **`test-all` green** (`46335989996`): 19 suites, ~250 tests. Found 3 real bugs on first execution. C9/C10/C11 not written (features absent); C7 `#[ignore]` (no query-count seam). |
 
 ---
@@ -77,8 +77,12 @@ unchanged, `ensure_indexes` creates all nine.
 | `mnemos-mcp-http` split | **pending** — WP-12/13 territory, 1138 lines |
 | other >500 crates | **pending** — mitosis 822, telemetry 773, core/config 727, mcp-server 636, mcp-protocol 586, mcp-tools 542, contradiction 538 |
 
-Rule: no file over 500 lines (`AGENTS.md`). `mnemos-retrieval/src/recall.rs` at 489 has no
-headroom — WP-11b will need to split it into a fast path and a decision path.
+Rule: no file over 500 lines (`AGENTS.md`). `mnemos-retrieval/src/recall.rs` was split into
+`recall.rs` (240) + `recall_stimulated.rs` (257) for WP-11b headroom.
+
+**Every WP identified by the plan now has code, and `test-all` is green: 308 passed, 0
+failed, 25 ignored** (`46359491363`). The remaining work is the debt tables above, not
+feature gaps.
 
 ## Known defects to fix (found while writing the plan)
 
@@ -87,8 +91,8 @@ a `BUG-nnn` before it is fixed.
 
 | ID | Defect | Where | Owning WP |
 |---|---|---|---|
-| BUG-001 | `compress_engram` only sets `compression_level=1`; `episode_raw` is never rewritten. It reports compression that never happens. | `mnemos-consolidation/src/lib.rs:66-76` | WP-11 |
-| BUG-002 | `contradictions_linked` is hardcoded `0` on the non-aggressive path, regardless of what was found. | `mnemos-consolidation/src/lib.rs:133-136` | WP-11 |
+| BUG-001 | `compress_engram` only sets `compression_level=1`; `episode_raw` is never rewritten. Renamed at the call site to "flagged for compaction review" so it stops claiming compression that never happens; real compression needs a summariser these crates do not own. | `mnemos-consolidation/src/lib.rs` | WP-11 (deferred) |
+| BUG-002 | `contradictions_linked` was hardcoded `0` on the non-aggressive path. The literal is gone; the field is now absent rather than falsely zero. A real count belongs to `mnemos-contradiction`. | `mnemos-consolidation/src/lib.rs` | WP-11 (deferred) |
 | BUG-003 | `recall`'s `type` and `since` params are accepted, documented, and ignored. | `mnemos-mcp-protocol/src/lib.rs:335-336` | WP-11 or WP-12 |
 | BUG-004 | Fan-out siblings are dropped: every caller takes `.first()` of the neighbour list. | `mnemos-retrieval/src/lib.rs:1494,1509,1525` | WP-04 (this is the fix) |
 | ~~BUG-005~~ | ~~Ingest writes unconditionally; no duplicate detection.~~ **Fixed by WP-11a** (`memory.dedupe`, C8 passes). | `mnemos-ingestion` | done |
