@@ -38,8 +38,9 @@ unchanged, `ensure_indexes` creates all nine.
 | WP | Slices | Status | Owner | Notes |
 |---|---|---|---|---|
 | WP-09 Documents | O-3 | **done** | worker / hy4 (2 rounds) | CI `46324459647` green. Agent chunks; Engram stores. Daemon `/cli` handlers are WP-12. |
-| WP-10 Domains | D-4, D-5 | **done** | worker / hy4 (2 rounds) | CI green. Pre-score filtering. **Consolidation sweep NOT done.** Routing is local banding, not gateway-backed. |
-| WP-11 Decision coverage | D-6..D-8 | todo | — | needs WP-10 + WP-07 |
+| WP-10 Domains | D-4, D-5 | **done** | worker / hy4 (2 rounds) | CI green. Pre-score filtering. Consolidation sweep landed as a follow-up. |
+| WP-11a Decisions: ingest | D-6, D-7 | **done** | worker / hy4 + main | `test-all` green (`46339178656`). One batched call; dedupe non-destructive (C8). Degrades to the legacy path when no gateway is configured. |
+| WP-11b Decisions: consolid. & recall | D-8 | todo | — | needs `recall.rs` split first (489 lines, no headroom) |
 
 ---
 
@@ -90,7 +91,7 @@ a `BUG-nnn` before it is fixed.
 | BUG-002 | `contradictions_linked` is hardcoded `0` on the non-aggressive path, regardless of what was found. | `mnemos-consolidation/src/lib.rs:133-136` | WP-11 |
 | BUG-003 | `recall`'s `type` and `since` params are accepted, documented, and ignored. | `mnemos-mcp-protocol/src/lib.rs:335-336` | WP-11 or WP-12 |
 | BUG-004 | Fan-out siblings are dropped: every caller takes `.first()` of the neighbour list. | `mnemos-retrieval/src/lib.rs:1494,1509,1525` | WP-04 (this is the fix) |
-| BUG-005 | Ingest writes unconditionally; no duplicate detection. Same fact stored N times is N nodes. | `mnemos-ingestion/src/lib.rs:231-246` | WP-11 (`memory.dedupe`) |
+| ~~BUG-005~~ | ~~Ingest writes unconditionally; no duplicate detection.~~ **Fixed by WP-11a** (`memory.dedupe`, C8 passes). | `mnemos-ingestion` | done |
 
 BUG-004 and BUG-005 are fixed *by* their owning WP rather than as separate patches — they
 are the reason those WPs exist. The file is still opened so the link is explicit.
