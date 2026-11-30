@@ -76,6 +76,56 @@ pub(crate) fn get_seq_state(engram_id: i64) {
         .returning(["prev"])
 }
 
+/// Nearest engrams for ingest dedupe. The vector index ranks globally; the
+/// `domain` filter and the final K cap are applied in the same read so a
+/// different domain can never supply a duplicate candidate.
+#[query]
+pub(crate) fn search_engrams_in_domain(query_embedding: Vec<f32>, domain: String, k: i64) {
+    let _ = (&domain, &k);
+    read_batch()
+        .var_as(
+            "candidates",
+            g()
+                .vector_search_nodes_with("Engram", "embedding", query_embedding, k.clone(), None)
+                .where_(Predicate::eq("domain", domain))
+                .limit(k)
+                .value_map(Some(vec![
+                    "$id",
+                    "$distance",
+                    "episode_raw",
+                    "domain",
+                    "activation_count",
+                ])),
+        )
+        .returning(["candidates"])
+}
+
+/// Read one engram's activation before a dedupe bump.
+#[query]
+pub(crate) fn get_engram_activation(engram_id: i64) {
+    let _ = &engram_id;
+    read_batch()
+        .var_as(
+            "engram",
+            g().n(NodeRef::param("engram_id"))
+                .value_map(Some(vec!["$id", "activation_count"])),
+        )
+        .returning(["engram"])
+}
+
+/// Write back one engram's activation after a dedupe bump.
+#[query]
+pub(crate) fn set_engram_activation(engram_id: i64, activation_count: i64) {
+    let _ = &engram_id;
+    write_batch()
+        .var_as(
+            "updated",
+            g().n(NodeRef::param("engram_id"))
+                .set_property("activation_count", activation_count),
+        )
+        .returning(["updated"])
+}
+
 /// Set `seq_ord` to the assigned (monotonic) node id.
 #[query]
 pub(crate) fn set_engram_seq_ord(engram_id: i64, seq_ord: i64) {

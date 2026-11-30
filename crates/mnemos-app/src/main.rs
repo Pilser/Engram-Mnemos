@@ -10,6 +10,7 @@
 mod artifact_source;
 mod boot;
 mod command;
+mod gateway;
 mod daemon;
 mod dispatch;
 mod parse;

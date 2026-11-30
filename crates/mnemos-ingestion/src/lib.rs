@@ -20,6 +20,8 @@
 //! `u64` → `i64` conversion at the helper boundary.
 
 mod concepts;
+mod decisions;
+mod dedupe;
 mod document;
 #[cfg(test)]
 mod invariant_tests;
@@ -33,7 +35,8 @@ mod seq;
 pub use ingest::{COMPRESSION_LEVEL_RAW, DEFAULT_DECAY_RATE, INITIAL_ACTIVATION_COUNT};
 pub use pipeline::IngestionPipeline;
 pub use routing::{
-    classify_domain_route, domain_route_question, resolve_domain_route, DomainRoute,
-    DomainRouteQuestion, DEFAULT_TAU_ROUTE_IN, DEFAULT_TAU_ROUTE_OUT,
+    classify_dedupe, classify_domain_route, domain_route_question, resolve_domain_route,
+    DedupeVerdict, DomainRoute, DomainRouteQuestion, DEFAULT_TAU_DEDUPE_DUPLICATE,
+    DEFAULT_TAU_DEDUPE_REVIEW, DEFAULT_TAU_ROUTE_IN, DEFAULT_TAU_ROUTE_OUT,
 };
 pub use seq::{ResolvedSeqFields, SeqFields, SEQ_ABSENT};

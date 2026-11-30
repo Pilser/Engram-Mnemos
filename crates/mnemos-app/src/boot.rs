@@ -398,7 +398,7 @@ pub(crate) async fn build_cli(config: &MnemosConfig, storage: Storage) -> Result
     let splitter_for_cli = MitosisSplitter::new(build_chat_provider(&config.llm)?);
     let detector_for_cli = ContradictionDetector::new(build_chat_provider(&config.llm)?);
 
-    let ingestion = IngestionPipeline::new(
+    let mut ingestion = IngestionPipeline::new(
         Box::new(LlmEmotionalTagger::new(build_chat_provider(&config.llm)?)),
         Box::new(LlmImportanceScorer::new(build_chat_provider(
             &config.llm,
@@ -408,6 +408,11 @@ pub(crate) async fn build_cli(config: &MnemosConfig, storage: Storage) -> Result
         storage.clone(),
     )
     .with_contradiction_detector(detector_for_ingestion);
+    // One batched decision call replaces the three prompt-and-parse loops when
+    // a provider is configured. `None` keeps the legacy path, byte-identical.
+    if let Some(gateway) = crate::gateway::build_gateway(&config.decisions) {
+        ingestion = ingestion.with_gateway(gateway);
+    }
     let retrieval = RetrievalPipeline::new(
         storage.clone(),
         StimulationEngine::new(config.stimulation.clone(), EdgeWeights::defaults()),

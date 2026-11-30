@@ -115,5 +115,39 @@ pub fn resolve_domain_route(answer: Option<(&str, f64)>) -> DomainRoute {
     classify_domain_route(answer, None)
 }
 
+/// Dedupe thresholds. 0.92 is deliberately stricter than a generic 0.7: a
+/// wrong merge destroys a distinct memory, a wrong "new" merely duplicates it.
+/// `DomainPolicy` has no `tau_dedupe` field yet, so these are the documented
+/// defaults until core gains per-domain knobs.
+pub const DEFAULT_TAU_DEDUPE_DUPLICATE: f64 = 0.92;
+pub const DEFAULT_TAU_DEDUPE_REVIEW: f64 = 0.7;
+
+/// Outcome of the batched `memory.dedupe` probabilities.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DedupeVerdict {
+    /// No candidate cleared the review band: write a fresh engram.
+    New,
+    /// Above `tau_dedupe_duplicate`: reinforce in place, never create a node.
+    Duplicate,
+    /// Inside the band: write the node, reinforce the link, flag for review.
+    Review,
+}
+
+/// Pure threshold banding for the strongest dedupe answer. `None` (gateway
+/// degraded or no candidates) is always `New`: never merge on a guess.
+#[must_use]
+pub fn classify_dedupe(max_prob: Option<f64>) -> DedupeVerdict {
+    let Some(prob) = max_prob.map(|p| if p.is_finite() { p.clamp(0.0, 1.0) } else { 0.0 }) else {
+        return DedupeVerdict::New;
+    };
+    if prob > DEFAULT_TAU_DEDUPE_DUPLICATE {
+        DedupeVerdict::Duplicate
+    } else if prob >= DEFAULT_TAU_DEDUPE_REVIEW {
+        DedupeVerdict::Review
+    } else {
+        DedupeVerdict::New
+    }
+}
+
 #[cfg(test)]
 mod tests;

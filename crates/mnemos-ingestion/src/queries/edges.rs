@@ -41,6 +41,25 @@ pub(crate) fn connect_abstracts_to_edge(from_id: i64, to_id: i64) {
         .returning(["edge"])
 }
 
+/// Create a `Reinforces` edge between two engrams.
+///
+/// Used by ingest dedupe only: reinforcement never deletes or rewrites text.
+/// A self-edge records that the surviving engram absorbed another statement.
+#[query]
+pub(crate) fn connect_reinforces_edge(from_id: i64, to_id: i64) {
+    let _ = (&from_id, &to_id);
+    write_batch()
+        .var_as(
+            "edge",
+            g().n(NodeRef::param("from_id")).add_e(
+                "Reinforces",
+                NodeRef::param("to_id"),
+                Vec::<(String, PropertyInput)>::new(),
+            ),
+        )
+        .returning(["edge"])
+}
+
 /// Create a `TemporalSequence` edge between two engrams (earlier → later).
 ///
 /// This is the sequential/story chain. Edges are property-less today;
@@ -102,6 +121,7 @@ pub(crate) async fn connect_edge(
     let request = match label {
         "Recalls" => connect_recalls_edge(to_i64(from_id)?, to_i64(to_id)?),
         "AbstractsTo" => connect_abstracts_to_edge(to_i64(from_id)?, to_i64(to_id)?),
+        "Reinforces" => connect_reinforces_edge(to_i64(from_id)?, to_i64(to_id)?),
         other => {
             return Err(MnemosError::Internal(format!(
                 "unknown edge label: {other}"

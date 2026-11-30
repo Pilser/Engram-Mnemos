@@ -1,5 +1,5 @@
 use crate::seq::SEQ_ABSENT;
-use mnemos_core::{Document, EngramId, MnemosError};
+use mnemos_core::{Document, Domain, EngramId, MnemosError};
 
 /// Map any displayable query/client failure into `MnemosError::Storage`.
 pub(crate) fn storage_error<E: std::fmt::Display>(error: E) -> MnemosError {
@@ -133,6 +133,47 @@ pub(crate) fn parse_document(response: &serde_json::Value) -> Option<Document> {
         created_at: text("created_at"),
         updated_at: text("updated_at"),
     })
+}
+
+/// Parse `list_domains` rows into `Domain` values for the route question's
+/// option map. Malformed rows are skipped: a missing option merely narrows the
+/// choice, it never blocks the write.
+pub(crate) fn parse_domain_rows(response: &serde_json::Value) -> Vec<Domain> {
+    let rows: &[serde_json::Value] = match response.get("domains") {
+        Some(serde_json::Value::Array(items)) => items,
+        Some(row) if row.is_object() => std::slice::from_ref(row),
+        _ => return Vec::new(),
+    };
+    let text = |row: &serde_json::Value, key: &str| {
+        row.get(key)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+    rows.iter()
+        .filter_map(|row| {
+            let name = text(row, "name");
+            if name.is_empty() {
+                return None;
+            }
+            Some(Domain {
+                id: row.get("$id").and_then(json_id).or_else(|| row.get("id").and_then(json_id)),
+                name,
+                description: text(row, "description"),
+                parent: row
+                    .get("parent")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
+                embedding: None,
+                quarantine: row
+                    .get("quarantine")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false),
+                created_at: text(row, "created_at"),
+            })
+        })
+        .collect()
 }
 
 /// Parse `list_chunks` rows into `(engram_id, chunk_ord)`, skipping absent
