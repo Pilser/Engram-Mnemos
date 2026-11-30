@@ -11,24 +11,42 @@ use crate::{
     HttpBody,
 };
 
+/// Every callable HTTP mirror path and its CLI command.
+///
+/// Single source of truth for `mirror_command`, the `/tools` catalog and the
+/// drift test, so a route cannot be added without advertising it (or vice
+/// versa). `GET /artifact/<id>` is deliberately absent: it is binary and is
+/// dispatched before the JSON mirror envelope in `handle_request`.
+pub(crate) const MIRROR_COMMANDS: &[(&str, &str)] = &[
+    ("/ingest", "ingest"),
+    ("/recall", "recall"),
+    ("/reward", "reward"),
+    ("/consolidate", "consolidate"),
+    ("/setup", "setup"),
+    ("/stats", "stats"),
+    ("/status", "status"),
+    ("/train-reranker", "train-reranker"),
+    ("/feed", "feed"),
+    ("/document", "document"),
+    ("/link", "link"),
+    ("/unlink", "unlink"),
+    ("/links", "links"),
+    ("/update", "update"),
+    ("/forget", "forget"),
+    ("/domain", "domain"),
+    ("/help", "help"),
+];
+
 /// Map a mirror path to its CLI command (callable commands only).
 ///
 /// Process modes (`serve`, `mcp-server`, `mcp-tools`) are not RPCs and are
 /// intentionally absent. `/help` is the mirror of `engram --help`.
 #[must_use]
 pub fn mirror_command(path: &str) -> Option<&'static str> {
-    match path {
-        "/ingest" => Some("ingest"),
-        "/recall" => Some("recall"),
-        "/reward" => Some("reward"),
-        "/consolidate" => Some("consolidate"),
-        "/setup" => Some("setup"),
-        "/stats" => Some("stats"),
-        "/status" => Some("status"),
-        "/train-reranker" => Some("train-reranker"),
-        "/help" => Some("help"),
-        _ => None,
-    }
+    MIRROR_COMMANDS
+        .iter()
+        .find(|(candidate, _)| *candidate == path)
+        .map(|(_, command)| *command)
 }
 
 /// Machine-readable mirror of `engram --help` (endpoints + fields).
@@ -48,8 +66,17 @@ fn mirror_help() -> serde_json::Value {
             "train-reranker": {"methods": ["GET","POST"], "fields": {}, "returns": {"model": "string", "pairs": "usize", "trained_samples": "u64"}},
             "help": {"methods": ["GET","POST"], "fields": {}, "returns": "this document"},
             "health": {"methods": ["GET"], "fields": {}, "returns": {"status": "up"}},
+            "feed": {"methods": ["GET","POST"], "fields": {"document_id*": "u64", "from?": "usize=0", "limit?": "usize=20"}, "returns": {"chunks": "[{ord, engram_id, text, artifacts}]"}},
+            "document": {"methods": ["GET","POST"], "fields": {"op*": "create|info|forget", "id?": "u64 (info|forget)", "title?": "string (create)", "description?": "string (create)", "domain?": "string (create)", "source_artifact?": "u64 (create)", "hard?": "bool (forget)"}, "returns": "create -> {document_id}; info -> {document_id, title, next_ord}; forget -> {deleted, bytes_deleted, refused}"},
+            "link": {"methods": ["GET","POST"], "fields": {"from*": "u64", "to*": "u64", "label*": "edge label", "caption?": "string", "ord?": "i64=0 (append)"}, "returns": {"linked": true, "already": "bool", "edge_id": "u64|null"}},
+            "unlink": {"methods": ["GET","POST"], "fields": {"from*": "u64", "to*": "u64", "label*": "edge label", "edge_id?": "u64"}, "returns": {"unlinked": "bool"}},
+            "links": {"methods": ["GET","POST"], "fields": {"id*": "u64"}, "returns": {"edges": "[{edge_id, from, to, label}]"}},
+            "update": {"methods": ["GET","POST"], "fields": {"id*": "u64", "title?": "string", "description?": "string", "domain?": "string"}, "returns": {"updated": "bool", "reembedded": "bool"}},
+            "forget": {"methods": ["GET","POST"], "fields": {"kind*": "engram|document|artifact", "id*": "u64", "hard?": "bool", "delete_bytes?": "bool", "force?": "bool"}, "returns": {"deleted": "bool", "bytes_deleted": "bool", "refused": "string|null"}},
+            "domain": {"methods": ["GET","POST"], "fields": {"op*": "add|list|review|promote|quarantine|policy", "name?": "string", "description?": "string", "parent?": "string", "id?": "u64 (promote)", "to?": "string (promote)", "quarantine?": "bool", "domain?": "string (policy)", "tau_route_in?": "f64", "tau_route_out?": "f64", "quarantined_only?": "bool (list)", "limit?": "usize=20 (review)"}, "returns": "op-specific JSON"},
         },
         "not_exposed": ["serve", "mcp-server", "mcp-tools"],
+        "binary_exception": "GET /artifact/<id> returns raw bytes (Content-Type from the artifact, strong ETag, 410 Gone when bytes are missing). It is dispatched before this JSON envelope; ?download=1 forces attachment.",
         "note": "learning is load-bearing: recall returns recall_id; reward it (score -1.0..1.0) exactly like the local CLI. Unrewarded remote recall == unrewarded local recall.",
     })
 }
@@ -126,6 +153,33 @@ pub(crate) async fn handle_mirror(
         Err((status, error)) => {
             mnemos_telemetry::global().record("mnemos-mcp-http", "mirror", false, &error);
             mirror_response(status, serde_json::json!({"ok": false, "error": error}))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_declared_path_maps_to_its_command() {
+        for (path, command) in MIRROR_COMMANDS {
+            assert_eq!(mirror_command(path), Some(*command), "path {path}");
+        }
+        // The binary route is not a mirror, and unknown paths stay unknown.
+        assert_eq!(mirror_command("/artifact/42"), None);
+        assert_eq!(mirror_command("/nope"), None);
+    }
+
+    #[test]
+    fn help_documents_every_mirror_command() {
+        let help = mirror_help();
+        let commands = help["commands"].as_object().expect("commands object");
+        for (_, command) in MIRROR_COMMANDS {
+            assert!(
+                commands.contains_key(*command),
+                "{command} must appear in mirror_help"
+            );
         }
     }
 }

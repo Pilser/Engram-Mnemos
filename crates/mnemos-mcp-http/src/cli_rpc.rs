@@ -4,9 +4,13 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use http_body_util::{BodyExt as _, Full};
-use mnemos_cli::Cli;
+use mnemos_cli::{Cli, ForgetOptions, ForgetTarget, UpdatePatch, UpdateTarget};
 
 use crate::{
+    cli_args::{
+        parse_attach, parse_document_op, parse_domain_op, parse_feed, parse_forget, parse_link,
+        parse_links, parse_unlink, parse_update, DocumentOp, DomainOp,
+    },
     request::{get_bool, get_f64, get_f64_vec, get_str, get_u64},
     response::{json_response, HttpBody},
     serve::learning_summary,
@@ -71,6 +75,19 @@ pub(crate) async fn execute_cli_value(
                     400,
                     "ingest needs text: engram ingest <text...>".to_string(),
                 ));
+            }
+            // A document chunk is still one ingest call on the CLI; the
+            // daemon-side dispatch needs all three extra fields to forward.
+            if let Some(document) = get_u64(req, "document") {
+                let at = get_u64(req, "at").map(|value| value as i64);
+                let attach = parse_attach(req);
+                return cli
+                    .ingest_chunk(text, document, at, &attach)
+                    .await
+                    .map(|(engram_id, chunk_ord)| {
+                        serde_json::json!({"engram_id": engram_id, "chunk_ord": chunk_ord})
+                    })
+                    .map_err(|e| (500, e.to_string()));
             }
             let prev_id = get_u64(req, "prev_id").or_else(|| get_u64(req, "seq"));
             let seq_pos = get_u64(req, "seq_pos")
@@ -181,10 +198,143 @@ pub(crate) async fn execute_cli_value(
                 .unwrap_or_else(|| "./data/helix/reranker.json".to_string());
             mnemos_reranker::train_from_log(&log_path, &model_path).map_err(|e| (400, e))
         }
+        "link" => {
+            let args = parse_link(req)?;
+            cli.link(args.from, args.to, &args.label, &args.caption, args.ord)
+                .await
+                .map(|outcome| serde_json::to_value(&outcome).unwrap_or_default())
+                .map_err(|e| (500, e.to_string()))
+        }
+        "unlink" => {
+            let args = parse_unlink(req)?;
+            cli.unlink(args.from, args.to, &args.label, args.edge_id)
+                .await
+                .map(|removed| serde_json::json!({"unlinked": removed}))
+                .map_err(|e| (500, e.to_string()))
+        }
+        "links" => {
+            let id = parse_links(req)?;
+            cli.links(id)
+                .await
+                .map(|edges| serde_json::json!({"edges": edges}))
+                .map_err(|e| (500, e.to_string()))
+        }
+        "update" => {
+            let args = parse_update(req)?;
+            // One id, three possible node labels — same rule as the local CLI.
+            let label = cli.node_label(args.id).await.map_err(|e| (500, e.to_string()))?;
+            let target = match label.as_str() {
+                "Artifact" => UpdateTarget::Artifact(args.id),
+                "Document" => UpdateTarget::Document(args.id),
+                "Engram" => UpdateTarget::Engram(args.id),
+                other => {
+                    return Err((
+                        400,
+                        format!("update needs an Artifact, Document, or Engram id (got {other})"),
+                    ));
+                }
+            };
+            let patch = UpdatePatch {
+                title: args.title,
+                description: args.description,
+                domain: args.domain,
+                tags: None,
+            };
+            cli.update(target, patch)
+                .await
+                .map(|outcome| serde_json::to_value(&outcome).unwrap_or_default())
+                .map_err(|e| (500, e.to_string()))
+        }
+        "forget" => {
+            let args = parse_forget(req)?;
+            let target = match args.kind.as_str() {
+                "engram" => ForgetTarget::Engram(args.id),
+                "document" => ForgetTarget::Document(args.id),
+                _ => ForgetTarget::Artifact(args.id),
+            };
+            let opts = ForgetOptions {
+                hard: args.hard,
+                delete_bytes: args.delete_bytes,
+                force: args.force,
+            };
+            cli.forget(target, opts)
+                .await
+                .map(|outcome| serde_json::to_value(&outcome).unwrap_or_default())
+                .map_err(|e| (500, e.to_string()))
+        }
+        "document" => match parse_document_op(req)? {
+            DocumentOp::Create {
+                title,
+                description,
+                domain,
+                source_artifact,
+            } => cli
+                .document_create(&title, &description, &domain, source_artifact)
+                .await
+                .map(|id| serde_json::json!({"document_id": id}))
+                .map_err(|e| (500, e.to_string())),
+            DocumentOp::Info { id } => cli
+                .document_info(id)
+                .await
+                .map(|info| serde_json::to_value(&info).unwrap_or_default())
+                .map_err(|e| (500, e.to_string())),
+            DocumentOp::Forget { id, hard } => cli
+                .document_forget(id, hard)
+                .await
+                .map(|outcome| serde_json::to_value(&outcome).unwrap_or_default())
+                .map_err(|e| (500, e.to_string())),
+        },
+        "domain" => match parse_domain_op(req)? {
+            DomainOp::Add {
+                name,
+                description,
+                parent,
+            } => cli
+                .domain_add(&name, &description, parent.as_deref())
+                .await
+                .map(|id| serde_json::json!({"domain_id": id}))
+                .map_err(|e| (500, e.to_string())),
+            DomainOp::List { quarantined_only } => cli
+                .domain_list(quarantined_only)
+                .await
+                .map(|domains| serde_json::json!({"domains": domains}))
+                .map_err(|e| (500, e.to_string())),
+            DomainOp::Review { limit } => cli
+                .domain_review(limit)
+                .await
+                .map(|reviews| serde_json::json!({"reviews": reviews}))
+                .map_err(|e| (500, e.to_string())),
+            DomainOp::Promote { engram_id, to } => cli
+                .domain_promote(engram_id, &to)
+                .await
+                .map(|()| serde_json::json!({"promoted": true}))
+                .map_err(|e| (500, e.to_string())),
+            DomainOp::Quarantine { name, quarantine } => cli
+                .domain_set_quarantine(&name, quarantine)
+                .await
+                .map(|()| serde_json::json!({"quarantined": quarantine}))
+                .map_err(|e| (500, e.to_string())),
+            DomainOp::Policy {
+                domain,
+                tau_route_in,
+                tau_route_out,
+            } => cli
+                .domain_set_policy(&domain, tau_route_in, tau_route_out)
+                .await
+                .map(|()| serde_json::json!({"policy": true}))
+                .map_err(|e| (500, e.to_string())),
+        },
+        "feed" => {
+            let (document_id, from, limit) = parse_feed(req)?;
+            cli.feed(document_id, from, limit)
+                .await
+                .map(|chunks| serde_json::json!({"chunks": chunks}))
+                .map_err(|e| (500, e.to_string()))
+        }
         other => Err((
             400,
             format!(
-                "unknown command {other:?} (ingest|recall|reward|consolidate|setup|stats|status|train-reranker)"
+                "unknown command {other:?} (ingest|recall|reward|consolidate|setup|stats|status|train-reranker|link|unlink|links|update|forget|document|domain|feed)"
             ),
         )),
     }

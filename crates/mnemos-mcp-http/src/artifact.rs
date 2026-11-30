@@ -23,6 +23,8 @@ pub struct DownloadMeta {
     pub kind: String,
     pub mime: String,
     pub title: String,
+    /// Graph-recorded byte count, used by callers to describe the payload.
+    pub size_bytes: i64,
     pub path: Option<PathBuf>,
 }
 
@@ -294,6 +296,7 @@ mod tests {
                         kind: "document".to_string(),
                         mime: "text/plain".to_string(),
                         title: "café.txt".to_string(),
+                        size_bytes: 5,
                         path,
                     })
                 }),

@@ -23,11 +23,13 @@ mod queries;
 mod queries_find;
 mod register;
 mod rows;
+mod source;
 
 pub use cas::{Cas, StoredFile};
 pub use download::{content_disposition, etag_for, etag_matches};
 pub use find::{FindHit, FindQuery};
 pub use register::{RegisterRequest, RegisterOutcome, ArtifactRegistry};
+pub use source::{resolve_byte_path, ArtifactDownload, ArtifactDownloads};
 
 /// Map any displayable query/client failure into `MnemosError::Storage`.
 fn storage_error<E: std::fmt::Display>(error: E) -> MnemosError {

@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 mnemos-core = { workspace = true }
+mnemos-artifacts = { workspace = true }
 mnemos-storage = { workspace = true }
 mnemos-llm-trait = { workspace = true }
 mnemos-llm-openai = { workspace = true }

@@ -28,6 +28,7 @@
 mod artifact;
 mod auth;
 mod client;
+mod cli_args;
 mod cli_rpc;
 mod mirror;
 mod request;
@@ -136,6 +137,14 @@ pub fn mcp_port_from_env() -> u16 {
 /// Static catalog of every tool on every surface (for `GET /tools`).
 #[must_use]
 pub fn tools_catalog() -> serde_json::Value {
+    // Built from the same const as `mirror_command`, so the advertised HTTP
+    // routes cannot drift from the ones the router actually accepts.
+    let mirror_tools: Vec<serde_json::Value> = crate::mirror::MIRROR_COMMANDS
+        .iter()
+        .map(|(path, command)| {
+            serde_json::json!({"name": command, "path": path, "params": "see GET /help"})
+        })
+        .collect();
     serde_json::json!([
         {"endpoint": "/mcp", "transport": "mcp-streamable-http", "tools": [
             {"name": "recall", "params": "query*, limit?=5, type?=auto, since?=all"},
@@ -154,7 +163,8 @@ pub fn tools_catalog() -> serde_json::Value {
         ]},
         {"endpoint": "/mcp/cli", "transport": "mcp-streamable-http", "tools": [
             {"name": "engram_cli", "params": "command*, text?, query?, limit?, prev_id?, seq_pos?, follow_seq?, seq_depth?, seq_dir?, attributions?, score?, recall_id?, args? (commands: help, ingest, recall, reward, consolidate, stats, status)"}
-        ]}
+        ]},
+        {"endpoint": "/<command>", "transport": "http-mirror", "tools": mirror_tools}
     ])
 }
 
@@ -207,6 +217,50 @@ mod tests {
             "/MCP",
         ] {
             assert_eq!(route_for_path(path), None, "path `{path}` must 404");
+        }
+    }
+
+    #[test]
+    fn tools_catalog_matches_mirror_commands_in_both_directions() {
+        let catalog = tools_catalog();
+        let entries = catalog.as_array().expect("catalog is an array");
+        let mirror = entries
+            .iter()
+            .find(|entry| entry["transport"].as_str() == Some("http-mirror"))
+            .expect("catalog must advertise the HTTP mirror");
+        let advertised: Vec<&str> = mirror["tools"]
+            .as_array()
+            .expect("tools array")
+            .iter()
+            .map(|tool| tool["name"].as_str().expect("tool name"))
+            .collect();
+        let declared: Vec<&str> = crate::mirror::MIRROR_COMMANDS
+            .iter()
+            .map(|(_, command)| *command)
+            .collect();
+        for command in &declared {
+            assert!(
+                advertised.contains(command),
+                "mirror command {command} must be in /tools"
+            );
+        }
+        for name in &advertised {
+            assert!(
+                declared.contains(name),
+                "catalog entry {name} must be a real mirror route"
+            );
+        }
+        // Every declared path maps back to its command, including the
+        // two-segment artifact routes, and is advertised with that path.
+        for (path, command) in crate::mirror::MIRROR_COMMANDS {
+            assert_eq!(mirror_command(path), Some(*command), "path {path}");
+            let tool = mirror["tools"]
+                .as_array()
+                .expect("tools array")
+                .iter()
+                .find(|tool| tool["name"].as_str() == Some(*command))
+                .expect("advertised tool");
+            assert_eq!(tool["path"].as_str(), Some(*path));
         }
     }
 

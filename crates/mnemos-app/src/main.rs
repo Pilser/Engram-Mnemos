@@ -7,6 +7,7 @@
 //! builds one [`Storage`](mnemos_storage::Storage) per pipeline plus the
 //! [`Cli`](mnemos_cli::Cli) facade, then dispatches `argv` manually (no clap).
 
+mod artifact_source;
 mod boot;
 mod command;
 mod daemon;

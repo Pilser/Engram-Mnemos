@@ -10,7 +10,9 @@ use mnemos_cli::Cli;
 use mnemos_core::{MnemosConfig, MnemosError, Result};
 use mnemos_storage::Storage;
 
+use crate::artifact_source::DaemonArtifactSource;
 use crate::boot::build_protocol_tools;
+use mnemos_artifacts::{ArtifactDownloads, Cas};
 
 /// Listeners held open between binding and serving.
 pub(crate) struct Listeners {
@@ -65,18 +67,40 @@ pub(crate) async fn serve_listeners(
     storage: Storage,
 ) -> Result<()> {
     let Listeners { tcp, unix } = listeners;
+    // Both listeners share one resolver: graph metadata from `storage` and
+    // bytes from the configured CAS root. Without this the daemon installs
+    // `UnavailableSource` and every `/artifact/<id>` is a 404.
+    let downloads = Arc::new(ArtifactDownloads::new(
+        storage.clone(),
+        Cas::new(config.artifacts.effective_dir(&config.storage)),
+        config.artifacts.clone(),
+    ));
+    let artifact_source: Arc<dyn mnemos_mcp_http::ArtifactSource> =
+        Arc::new(DaemonArtifactSource::new(downloads));
     match (tcp, unix) {
         (Some(tcp), None) => {
             let protocol = build_protocol_tools(&cli, config, storage)
                 .await
                 .map_err(MnemosError::Config)?;
-            mnemos_mcp_http::serve_on(tcp, protocol, cli).await
+            mnemos_mcp_http::serve_on_with_artifacts(
+                tcp,
+                protocol,
+                cli,
+                Arc::clone(&artifact_source),
+            )
+            .await
         }
         (None, Some((unix, _guard))) => {
             let protocol = build_protocol_tools(&cli, config, storage)
                 .await
                 .map_err(MnemosError::Config)?;
-            mnemos_mcp_http::serve_on_unix(unix, protocol, cli).await
+            mnemos_mcp_http::serve_on_unix_with_artifacts(
+                unix,
+                protocol,
+                cli,
+                Arc::clone(&artifact_source),
+            )
+            .await
         }
         (Some(tcp), Some((unix, _guard))) => {
             // ProtocolTools is not Clone: build one per transport from the
@@ -88,9 +112,10 @@ pub(crate) async fn serve_listeners(
                 .await
                 .map_err(MnemosError::Config)?;
             let tcp_cli = Arc::clone(&cli);
+            let tcp_source = Arc::clone(&artifact_source);
             tokio::select! {
-                result = mnemos_mcp_http::serve_on(tcp, tcp_protocol, tcp_cli) => result,
-                result = mnemos_mcp_http::serve_on_unix(unix, unix_protocol, cli) => result,
+                result = mnemos_mcp_http::serve_on_with_artifacts(tcp, tcp_protocol, tcp_cli, tcp_source) => result,
+                result = mnemos_mcp_http::serve_on_unix_with_artifacts(unix, unix_protocol, cli, artifact_source) => result,
             }
         }
         (None, None) => Err(MnemosError::Config(
