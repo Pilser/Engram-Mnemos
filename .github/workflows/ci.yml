@@ -39,7 +39,12 @@ env:
 
 jobs:
   ci:
-    runs-on: ubuntu-latest
+    # Pinned, not `ubuntu-latest`. The release artifact is a dynamically linked
+    # binary against the runner's glibc; `ubuntu-latest` moved to a newer glibc
+    # than current Debian/Ubuntu releases ship, so the downloaded `engram`
+    # failed with `version GLIBC_2.43 not found` on a 2.41 host. A binary
+    # nobody can run is not an artifact. 24.04 (glibc 2.39) runs forwards.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
