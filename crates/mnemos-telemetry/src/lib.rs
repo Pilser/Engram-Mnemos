@@ -489,7 +489,58 @@ impl Telemetry {
         )
     }
 
-    /// Per-provider call totals, aggregated from the recorded events.
+    /// Overall degradation, derived from the recorded provider counters.
+    ///
+    /// `status` used to report `degraded: false` through a full provider
+    /// outage: the `embedding`/`llm` blocks were literal constants and the
+    /// decision block only reflected the gateway's own circuit state. With the
+    /// proxy killed, every write failed with `ok:false` while this said the
+    /// system was healthy -- and `degraded` is the one boolean the docs tell an
+    /// agent to branch on.
+    ///
+    /// A provider is degraded when it has been called and its most recent state
+    /// is an error. "Never called" is not degraded; it is unknown.
+    #[must_use]
+    pub fn degraded_snapshot(&self) -> (bool, Vec<String>) {
+        let providers = self.providers_snapshot();
+        let mut kinds = Vec::new();
+        for (name, calls, errors) in [
+            (
+                "embedding",
+                providers["embedding"]["calls"].as_u64().unwrap_or(0),
+                providers["embedding"]["errors"].as_u64().unwrap_or(0),
+            ),
+            (
+                "llm",
+                providers["llm"]["calls"].as_u64().unwrap_or(0),
+                providers["llm"]["errors"].as_u64().unwrap_or(0),
+            ),
+        ] {
+            if calls > 0 && errors > 0 {
+                kinds.push(name.to_string());
+            }
+        }
+        (!kinds.is_empty(), kinds)
+    }
+
+    /// The most recent failure detail, if any, and the error count.
+    ///
+    /// Scanned newest-first: `snapshot()` returns the ring newest-first, so the
+    /// first failure found is the latest one.
+    #[must_use]
+    pub fn last_error_snapshot(&self) -> Option<String> {
+        self.snapshot()
+            .into_iter()
+            .find(|event| !event.ok)
+            .map(|event| {
+                let detail = event.detail.replace('\n', " ");
+                if detail.chars().count() > 160 {
+                    format!("{}…", detail.chars().take(160).collect::<String>())
+                } else {
+                    detail
+                }
+            })
+    }
     ///
     /// The op names are a cross-crate contract (`mnemos-embedding-*::embed`,
     /// `mnemos-llm-openai::llm.chat*`, `mnemos-decision-gateway::decide` and

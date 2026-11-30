@@ -98,6 +98,24 @@ impl IngestionPipeline {
 
         let ord = at.unwrap_or(doc.next_ord);
 
+        // `--at` is an insert position, and the tail contract assumes every ord
+        // below `next_ord` is taken exactly once. Writing a raw ord over an
+        // existing one produced two chunks at the same ord, a `next_ord` that
+        // went backwards, and a later plain append that was then discarded:
+        //
+        //     at=1 write -> 200
+        //     next append -> chunk_ord 2, and its text never appears in `feed`
+        //
+        // Renumbering the tail (what the docs promise) is not implemented, so
+        // refuse the collision instead of corrupting the chain. A caller can
+        // still append.
+        if at.is_some() && ord < doc.next_ord {
+            return Err(MnemosError::Internal(format!(
+                "document {document_id} already has a chunk at ord {ord}; inserting between chunks is \
+                 not supported (append with no --at, or forget and re-add)"
+            )));
+        }
+
         // The document is one chain: its head is the lowest existing chunk.
         // An empty document has no head, so append starts a fresh chain.
         let request = list_chunks(doc_id, max_chunks).map_err(storage_error)?;

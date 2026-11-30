@@ -36,6 +36,7 @@ mod request;
 mod response;
 mod router;
 mod serve;
+mod status;
 mod telemetry;
 mod unix;
 

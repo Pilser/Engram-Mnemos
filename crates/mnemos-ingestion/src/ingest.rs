@@ -391,7 +391,14 @@ impl IngestionPipeline {
 
         let (max_prob, nearest_id) = dedupe::strongest(&decisions.dedupe_probs);
         let verdict = classify_dedupe(max_prob);
-        if verdict == DedupeVerdict::Duplicate {
+        // A document chunk is a *position* in a chain, not a free-standing
+        // memory: two identical paragraphs in different places must both exist.
+        // Collapsing it onto an older engram wrote a `HasChunk` edge to an
+        // engram the chunk does not own, and the new text was discarded while
+        // the tail still advanced -- 3 of 9 chunks lost in a clean run, with
+        // the same engram served to two documents.
+        let chunk_position = seq.chunk_ord.is_some();
+        if verdict == DedupeVerdict::Duplicate && !chunk_position {
             if let Some(older) = nearest_id {
                 // A failed side-effect must not turn a decided duplicate into
                 // a failed write: record it and fall through to a fresh node.

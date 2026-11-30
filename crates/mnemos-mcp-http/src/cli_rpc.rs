@@ -79,7 +79,24 @@ pub(crate) async fn execute_cli_value(
             }
             // A document chunk is still one ingest call on the CLI; the
             // daemon-side dispatch needs all three extra fields to forward.
-            if let Some(document) = get_u64(req, "document") {
+            // A malformed `document` used to be silently dropped: `get_u64`
+            // returns None for -1, "abc", 1.5, null and overflow, so the text
+            // was written as a plain memory with no chunk and no warning --
+            // the write succeeded and the document association vanished.
+            // Three spellings of one id must not behave three ways.
+            let document = match req.get("document") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(value) => Some(get_u64(req, "document").ok_or_else(|| {
+                    (
+                        400,
+                        format!(
+                            "ingest needs document as a positive integer id, got {value}; \
+                             omit the field for a plain memory"
+                        ),
+                    )
+                })?),
+            };
+            if let Some(document) = document {
                 let at = get_u64(req, "at").map(|value| value as i64);
                 let attach = parse_attach(req);
                 return cli
@@ -187,41 +204,7 @@ pub(crate) async fn execute_cli_value(
             .await
             .map(|s| serde_json::to_value(&s).unwrap_or_default())
             .map_err(|e| (500, e.to_string())),
-        "status" => match cli.stats().await {
-            Ok(stats) => {
-                // Same blocks the daemon reports, minus the ones only the
-                // process owning the gateway and listeners can answer. Shared
-                // with `mnemos-app` so the shapes cannot drift.
-                // `from_env` is infallible; a failure would be a bug, and a
-                // request must not panic, so fall back to defaults.
-                let config = mnemos_core::MnemosConfig::from_env()
-                    .unwrap_or_else(|_| mnemos_core::MnemosConfig {
-                        storage: mnemos_core::StorageConfig::from_env(),
-                        llm: mnemos_core::LlmConfig::from_env(),
-                        stimulation: mnemos_core::StimulationConfig::default(),
-                        consolidation: mnemos_core::ConsolidationConfig::default(),
-                        artifacts: mnemos_core::ArtifactsConfig::from_env(),
-                        documents: mnemos_core::DocumentsConfig::from_env(),
-                        decisions: mnemos_core::DecisionsConfig::from_env(),
-                        transport: mnemos_core::TransportConfig::from_env(),
-                    });
-                Ok(serde_json::json!({
-                    "storage": {"ok": true, "stats": stats},
-                    "learning": learning_summary(),
-                    "embedding": {"ok": true, "note": "daemon: live ping via provider"},
-                    "llm": {"ok": true, "note": "daemon: live ping via provider"},
-                    "decisions": mnemos_core::decisions_status_from_config(&config),
-                    "providers": mnemos_telemetry::global().providers_snapshot(),
-                    "artifacts": mnemos_core::artifacts_status(
-                        &config,
-                        gauge("artifacts.count"),
-                        gauge("artifacts.bytes"),
-                    ),
-                    "transport": mnemos_core::transport_status_from_config(&config),
-                }))
-            }
-            Err(e) => Err((500, e.to_string())),
-        },
+        "status" => crate::status::status_payload(&cli).await,
         "setup" => {
             // Dimension comes from env (EMBEDDING_DIM), never from the request.
             let dimension = mnemos_core::embedding_dim_from_env();
