@@ -1,5 +1,6 @@
 use helix_db::dsl::prelude::*;
 use mnemos_core::{MnemosError, Result};
+use mnemos_storage::Storage;
 
 use crate::types::{IndexReport, INDEX_VERSION};
 use crate::Cli;
@@ -108,6 +109,93 @@ pub(crate) fn index_was_present(response: &serde_json::Value) -> bool {
     }
 }
 
+/// Names of every index in [`index_specs`], in setup order.
+///
+/// Exposed so the hermetic test harness can assert index completeness against
+/// the same list production uses, not a copy that can drift.
+#[must_use]
+pub fn index_names() -> Vec<&'static str> {
+    let dim = std::num::NonZeroUsize::new(1).expect("1 is nonzero");
+    index_specs(dim)
+        .into_iter()
+        .map(|(_, name)| name)
+        .collect()
+}
+
+/// Create all ten indexes on `storage` (one-time / upgrade setup).
+///
+/// This is the storage-only setup path shared by [`Cli::ensure_indexes`] and
+/// `mnemos-testkit`: a test store gets the same indexes as production.
+///
+/// # Errors
+///
+/// Returns [`MnemosError::Storage`] naming the failed index when a vector
+/// index fails, or listing every non-vector index that failed.
+pub async fn ensure_indexes(storage: &Storage, dim: std::num::NonZeroUsize) -> Result<IndexReport> {
+    let start = std::time::Instant::now();
+    let mut report = IndexReport {
+        version: INDEX_VERSION,
+        created: Vec::new(),
+        present: Vec::new(),
+    };
+    let mut failures: Vec<String> = Vec::new();
+
+    for (spec, name) in index_specs(dim) {
+        let is_vector = matches!(&spec, IndexSpec::NodeVector { .. });
+        let request = create_index_request(spec, name);
+        let response: serde_json::Value = match storage.client().query(request).send().await {
+            Ok(response) => response,
+            Err(error) => {
+                let detail = format!("{name}: {error}");
+                if is_vector {
+                    let ms = start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+                    mnemos_telemetry::global().record_with_latency(
+                        "mnemos-cli",
+                        "ensure_indexes",
+                        false,
+                        &detail,
+                        ms,
+                    );
+                    return Err(MnemosError::Storage(format!(
+                        "index setup failed for {detail}; recall cannot work without the vector index"
+                    )));
+                }
+                failures.push(detail);
+                continue;
+            }
+        };
+        if index_was_present(&response) {
+            report.present.push(name.to_string());
+        } else {
+            report.created.push(name.to_string());
+        }
+    }
+
+    let ms = start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+    if failures.is_empty() {
+        mnemos_telemetry::global().record_with_latency(
+            "mnemos-cli",
+            "ensure_indexes",
+            true,
+            &format!("dim={dim}"),
+            ms,
+        );
+        Ok(report)
+    } else {
+        let detail = failures.join("; ");
+        mnemos_telemetry::global().record_with_latency(
+            "mnemos-cli",
+            "ensure_indexes",
+            false,
+            &detail,
+            ms,
+        );
+        Err(MnemosError::Storage(format!(
+            "index setup failed for: {detail}"
+        )))
+    }
+}
+
 impl Cli {
     /// Create all ten indexes the engine needs (one-time / upgrade setup).
     ///
@@ -122,74 +210,7 @@ impl Cli {
     /// Returns [`MnemosError::Storage`] naming the failed index when a vector
     /// index fails, or listing every non-vector index that failed.
     pub async fn ensure_indexes(&self, dim: std::num::NonZeroUsize) -> Result<IndexReport> {
-        let start = std::time::Instant::now();
-        let mut report = IndexReport {
-            version: INDEX_VERSION,
-            created: Vec::new(),
-            present: Vec::new(),
-        };
-        let mut failures: Vec<String> = Vec::new();
-
-        for (spec, name) in index_specs(dim) {
-            let is_vector = matches!(&spec, IndexSpec::NodeVector { .. });
-            let request = create_index_request(spec, name);
-            let response: serde_json::Value = match self
-                .storage
-                .client()
-                .query(request)
-                .send()
-                .await
-            {
-                Ok(response) => response,
-                Err(error) => {
-                    let detail = format!("{name}: {error}");
-                    if is_vector {
-                        let ms = start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
-                        mnemos_telemetry::global().record_with_latency(
-                            "mnemos-cli",
-                            "ensure_indexes",
-                            false,
-                            &detail,
-                            ms,
-                        );
-                        return Err(MnemosError::Storage(format!(
-                            "index setup failed for {detail}; recall cannot work without the vector index"
-                        )));
-                    }
-                    failures.push(detail);
-                    continue;
-                }
-            };
-            if index_was_present(&response) {
-                report.present.push(name.to_string());
-            } else {
-                report.created.push(name.to_string());
-            }
-        }
-
-        let ms = start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
-        if failures.is_empty() {
-            mnemos_telemetry::global().record_with_latency(
-                "mnemos-cli",
-                "ensure_indexes",
-                true,
-                &format!("dim={dim}"),
-                ms,
-            );
-            Ok(report)
-        } else {
-            let detail = failures.join("; ");
-            mnemos_telemetry::global().record_with_latency(
-                "mnemos-cli",
-                "ensure_indexes",
-                false,
-                &detail,
-                ms,
-            );
-            Err(MnemosError::Storage(format!(
-                "index setup failed for: {detail}"
-            )))
-        }
+        crate::index::ensure_indexes(&self.storage, dim).await
     }
 
     /// Thin wrapper around [`Cli::ensure_indexes`], kept for the `/setup`

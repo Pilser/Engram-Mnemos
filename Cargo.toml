@@ -30,6 +30,7 @@ members = [
     "crates/mnemos-reranker",
     "crates/mnemos-artifacts",
     "crates/mnemos-decision-gateway",
+    "crates/mnemos-testkit",
 ]
 # Phase-gated expansion (append per phase as crates land):
 # Phase 1b: mnemos-storage, mnemos-llm-trait, mnemos-llm-openai
@@ -74,6 +75,7 @@ mnemos-mitosis = { path = "crates/mnemos-mitosis" }
 mnemos-reranker = { path = "crates/mnemos-reranker" }
 mnemos-artifacts = { path = "crates/mnemos-artifacts" }
 mnemos-decision-gateway = { path = "crates/mnemos-decision-gateway" }
+mnemos-testkit = { path = "crates/mnemos-testkit" }
 mnemos-app = { path = "crates/mnemos-app" }
 
 serde = { version = "1", features = ["derive"] }

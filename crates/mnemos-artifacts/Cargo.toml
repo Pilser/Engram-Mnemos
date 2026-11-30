@@ -16,5 +16,8 @@ tokio = { workspace = true }
 chrono = { workspace = true }
 sha2 = "0.11"
 
+[dev-dependencies]
+mnemos-testkit = { workspace = true }
+
 [lints]
 workspace = true

@@ -23,12 +23,15 @@ code, do not compile it.
 gh workflow run ci.yml -f task=check                      # whole workspace
 gh workflow run ci.yml -f task=check   -f crate=mnemos-core
 gh workflow run ci.yml -f task=test    -f crate=mnemos-core
+gh workflow run ci.yml -f task=test-all           # every test in the workspace
 gh workflow run ci.yml -f task=clippy
 gh workflow run ci.yml -f task=release
 ```
 
 `task=test` requires `crate`. That is deliberate: the workspace suite is too slow to run
-for a one-crate change.
+for a one-crate change. `task=test-all` runs everything — it is the only command that
+actually **executes** code rather than compiling it, so use it after touching anything
+behavioural.
 
 ## Reading a CI result
 
@@ -121,6 +124,47 @@ Do not guess. Read the local reference clones:
 - `__vendors/typesafe-skills/` — TypeSafe integration guidance.
 
 Git-ignored.
+
+### Compile traps that keep recurring
+
+Each of these has cost at least one CI round. Check for them before handing off.
+
+**`#[query]` rewrites every parameter to `Expr`.**
+
+```rust
+// The macro emits: let #ident = ::helix_db::Expr::param("ident");
+```
+
+So inside a query body:
+- a label cannot be a parameter — one `#[query]` fn per label
+- `EdgeRef::id(u64)` cannot take a parameter — use `EdgeRef::param("id")`
+- a literal sharing a `vec!` with a parameter needs wrapping: `("n", Expr::val(0_i64))`
+
+**`.expect_err()` requires `Debug` on the Ok type.** Fails for `Box<dyn Trait>`, and for any
+struct holding a socket, a mutex guard or another non-`Debug` field. Use `match`:
+
+```rust
+let v = match f() { Ok(_) => panic!("expected error"), Err(e) => e };
+```
+
+**A crate-local `Result` alias shadows `std::result::Result`.**
+
+```rust
+pub type Result<T> = std::result::Result<T, MyError>;
+```
+
+Then `Result<Value, OtherError>` silently means `MyError` with two args. Fully qualify:
+`std::result::Result<Value, OtherError>`.
+
+**`.sum()` and `.collect()` often need a target type** when the source is a map/iterator
+chain inside an assertion. Annotate the binding or use a typed helper closure.
+
+**`impl Into<String>` parameters are not `&str`.** Convert once at the top:
+`let key = key.into();`
+
+**`"..."` inside a `\`-continued string literal parses as a range operator.** In `usage()`
+strings use `STR` / `TEXT` / `SLUG` placeholders. `<text...>` is safe; `"..."` and `[x ...]`
+are not.
 
 ## Before claiming done
 

@@ -28,7 +28,7 @@ unchanged, `ensure_indexes` creates all nine.
 | WP-04 Order & feed | O-1, O-2 | **done** | worker / hy4-flash-free | CI `46320170459` green. Order on node; fan-out preserved; `feed`; annotation read-free. 2 rounds (hit 40-step cap). |
 | WP-05 Graph mutation | G-1, G-2 | **done** | worker / hy4 | CI `46322742364` green. `/cli` handlers for the new commands are WP-12. |
 | WP-06a Artifacts store | A-1, A-2 | **done** | worker / hy4 | CI green. 3 compile fixes by main. Not wired into `build_cli` yet. |
-| WP-06b Artifacts find | A-3 | todo | — | needs WP-06a (done) |
+| WP-06b Artifacts find | A-3 | **done** | worker / hy4 | CI `46327144764` green. Vector leg needs a caller-supplied embedding; text-only otherwise. Download route returns 404 until a real source is wired (WP-12). |
 | WP-07 Decision gateway | D-1, D-2 | **done** | worker / hy4 | CI green. Gaps: no TOML registry, no `[route]` chain, single provider. |
 
 ---
@@ -47,9 +47,9 @@ unchanged, `ensure_indexes` creates all nine.
 
 | WP | Slices | Status | Owner | Notes |
 |---|---|---|---|---|
-| WP-08 Provider transport | D-3 | todo | — | needs WP-07; independent of WP-12/13 |
+| WP-08 Provider transport | D-3 | **done** | worker / hy4 | CI green. Trait in core, impls in the gateway. **Not wired into boot yet** — WP-13 does that. |
 | WP-12 Surfaces | S-1, S-2 | todo | — | needs WP-04..WP-11 |
-| WP-13 Unix socket | S-3 | todo | — | needs WP-12 |
+| WP-13 Unix socket | S-3 | **done** | worker / hy4 | CI `46328194946` green. Daemon listens on the socket; **`try_daemon` still uses TCP** — client routing is WP-12/14. |
 
 ---
 

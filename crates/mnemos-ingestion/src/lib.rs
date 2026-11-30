@@ -21,6 +21,8 @@
 
 mod concepts;
 mod document;
+#[cfg(test)]
+mod invariant_tests;
 mod ingest;
 mod parse;
 mod pipeline;

@@ -59,6 +59,8 @@
 //! intentionally unused here and reserved for a future wave loop.
 
 mod alignment;
+#[cfg(test)]
+mod invariant_tests;
 mod pipeline;
 mod queries;
 mod recall;

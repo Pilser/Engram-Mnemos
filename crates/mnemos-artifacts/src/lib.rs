@@ -18,6 +18,8 @@ use mnemos_core::{MnemosError, Result};
 mod cas;
 mod download;
 mod find;
+#[cfg(test)]
+mod invariant_tests;
 mod mime;
 mod queries;
 mod queries_find;

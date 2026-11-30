@@ -14,6 +14,7 @@ on:
         options:
           - check
           - test
+          - test-all
           - clippy
           - release
       crate:
@@ -113,6 +114,12 @@ jobs:
             exit 1
           fi
           cargo test -p "$CRATE" --lib
+
+      # The full suite: every invariant plus every crate's unit tests.
+      # On demand only — it is the first thing that actually executes code.
+      - name: cargo test (workspace)
+        if: github.event_name == 'workflow_dispatch' && inputs.task == 'test-all'
+        run: cargo test --workspace
 
       - name: cargo clippy (workspace)
         if: github.event_name == 'workflow_dispatch' && inputs.task == 'clippy'

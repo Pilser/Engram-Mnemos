@@ -20,6 +20,7 @@ tokio = { workspace = true }
 chrono = { workspace = true }
 
 [dev-dependencies]
+mnemos-testkit = { workspace = true }
 tokio = { workspace = true }
 async-trait = { workspace = true }
 mnemos-ml-trait = { workspace = true }

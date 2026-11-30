@@ -32,7 +32,7 @@ mod tests;
 
 pub use cli::Cli;
 pub use help::link_labels;
-pub use index::rfc3339_now;
+pub use index::{ensure_indexes, index_names, rfc3339_now};
 pub use types::*;
 
 pub(crate) use cli::{storage_error, to_i64};

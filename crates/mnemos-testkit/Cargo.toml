@@ -1,0 +1,17 @@
+[package]
+name = "mnemos-testkit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mnemos-core = { workspace = true }
+mnemos-storage = { workspace = true }
+mnemos-cli = { workspace = true }
+mnemos-embedding-trait = { workspace = true }
+async-trait = { workspace = true }
+tokio = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true
