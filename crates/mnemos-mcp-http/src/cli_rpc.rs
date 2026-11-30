@@ -8,8 +8,9 @@ use mnemos_cli::{Cli, ForgetOptions, ForgetTarget, UpdatePatch, UpdateTarget};
 
 use crate::{
     cli_args::{
-        parse_attach, parse_document_op, parse_domain_op, parse_feed, parse_forget, parse_link,
-        parse_links, parse_unlink, parse_update, DocumentOp, DomainOp,
+        parse_attach, parse_attach_request, parse_document_op, parse_domain_op, parse_feed,
+        parse_find_options, parse_forget, parse_link, parse_links, parse_unlink, parse_update,
+        DocumentOp, DomainOp,
     },
     request::{get_bool, get_f64, get_f64_vec, get_str, get_u64},
     response::{json_response, HttpBody},
@@ -356,10 +357,24 @@ pub(crate) async fn execute_cli_value(
                 .map(|chunks| serde_json::json!({"chunks": chunks}))
                 .map_err(|e| (500, e.to_string()))
         }
+        "attach" => {
+            let request = parse_attach_request(req)?;
+            cli.attach(request)
+                .await
+                .map(|outcome| serde_json::to_value(&outcome).unwrap_or_default())
+                .map_err(|e| (500, e.to_string()))
+        }
+        "find" => {
+            let options = parse_find_options(req)?;
+            cli.find_artifacts(options)
+                .await
+                .map(|hits| serde_json::json!({"results": hits}))
+                .map_err(|e| (500, e.to_string()))
+        }
         other => Err((
             400,
             format!(
-                "unknown command {other:?} (ingest|recall|reward|consolidate|setup|stats|status|train-reranker|link|unlink|links|update|forget|document|domain|feed)"
+                "unknown command {other:?} (ingest|recall|reward|consolidate|setup|stats|status|train-reranker|link|unlink|links|update|forget|document|domain|feed|attach|find)"
             ),
         )),
     }

@@ -15,6 +15,7 @@
 //! support `i64` but not `u64`; [`get_memory_stats`] takes no params, so no
 //! id conversion is needed at this boundary.
 
+mod artifact;
 mod cli;
 mod consolidation;
 mod document;
@@ -30,6 +31,7 @@ mod types;
 #[cfg(test)]
 mod tests;
 
+pub use artifact::{AttachOutcome, AttachRequest, FindOptions};
 pub use cli::Cli;
 pub use help::link_labels;
 pub use index::{ensure_indexes, index_names, rfc3339_now};

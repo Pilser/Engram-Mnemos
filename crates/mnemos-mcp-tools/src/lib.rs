@@ -11,6 +11,8 @@
 //! | `engram_consolidate` | `{}` | `{ "report": {…} }` |
 //! | `engram_stats` | `{}` | `{ "stats": {…} }` |
 //! | `engram_status` | `{}` | `{ "stats": {…}, "embedding": {…}, "llm": {…} }` |
+//! | `engram_attach` | `{ description, path?, bytes?, link_url?, link_path?, title?, domain?, kind?, tags?, attach_engram?, supersedes?, caption? }` | `{ "artifact_id": …, "deduped": … }` |
+//! | `engram_find` | `{ query?, sha256?, limit?, domain?, kind?, tag?, cross_domain?, embedding? }` | `{ "results": […] }` |
 //! | `help` | `{ tool? }` | per-tool usage or tool list |
 //!
 //! Two-layer help:
@@ -26,7 +28,8 @@ mod params;
 mod tools;
 
 pub use params::{
-    HelpParams, IngestParams, RecallParams, RewardParams, DEFAULT_RECALL_LIMIT,
+    AttachParams, FindParams, HelpParams, IngestParams, RecallParams, RewardParams,
+    DEFAULT_RECALL_LIMIT,
 };
 
 use std::sync::Arc;
@@ -77,6 +80,8 @@ fn tool_list() -> String {
       - engram_consolidate: Run one memory consolidation (sleep) cycle.\n\
       - engram_stats: Fetch aggregate memory stats (engrams, concepts, identities).\n\
       - engram_status: Check embedding and LLM reachability plus stats.\n\
+      - engram_attach: Attach a file, byte array, URL, or path as a content-addressed artifact.\n\
+      - engram_find: Find artifacts by sha or text, with an optional caller-supplied embedding.\n\
       - help: Get usage help (this list, or per-tool detail).".to_string()
 }
 
@@ -142,6 +147,39 @@ fn help_status() -> String {
       Returns: {\"stats\": {\"total_engrams\": 0, \"contradictions\": 0, \"concepts\": 0, \"identities\": 0}, \"embedding\": {\"ok\": true}, \"llm\": {\"ok\": true}}".to_string()
 }
 
+/// Full usage for `engram_attach`.
+fn help_attach() -> String {
+    "engram_attach: Attach a file, byte array, URL, or external path.\n\
+      Params:\n\
+        description (string, required): Why this artifact was attached.\n\
+        path (string, optional): Local file to stage into the CAS.\n\
+        bytes (array of integers, optional): Raw bytes, alternative to path.\n\
+        link_url (string, optional): Remote URL kept as a link-only artifact.\n\
+        link_path (string, optional): Canonical local path (needs opt-in config).\n\
+        title, domain, kind, caption (string, optional): Metadata.\n\
+        tags (array of strings, optional): Discovery tags.\n\
+        attach_engram (array of integers, optional): Engram ids to link to.\n\
+        supersedes (integer, optional): Artifact id this one replaces.\n\
+      Example: {\"description\": \"Design doc\", \"path\": \"/tmp/spec.pdf\"}\n\
+      Returns: {\"artifact_id\": 42, \"deduped\": false}".to_string()
+}
+
+/// Full usage for `engram_find`.
+fn help_find() -> String {
+    "engram_find: Find artifacts by sha or by text plus an optional caller embedding.\n\
+      Params:\n\
+        query (string, optional): Text to search for; omit when sha256 is given.\n\
+        sha256 (string, optional): Exact digest lookup; short-circuits filters.\n\
+        limit (integer, optional, default 5): Max results.\n\
+        domain (array of strings, optional): Allowed domains.\n\
+        kind (string, optional): Filter by artifact kind.\n\
+        tag (array of strings, optional): All tags must match.\n\
+        cross_domain (bool, optional, default false): Search every domain.\n\
+        embedding (array of numbers, optional): Query vector supplied by caller; never embedded here.\n\
+      Example: {\"query\": \"design spec\", \"limit\": 5}\n\
+      Returns: {\"results\": [{\"artifact_id\": 42, \"title\": \"spec\", \"url\": \"/artifact/42\"}]}".to_string()
+}
+
 /// Full usage for `help` itself.
 fn help_help() -> String {
     "help: Get usage help for mnemos memory tools.\n\
@@ -195,6 +233,8 @@ mod tests {
             "engram_consolidate",
             "engram_stats",
             "engram_status",
+            "engram_attach",
+            "engram_find",
             "help",
         ] {
             assert!(list.contains(name), "tool list should mention {name}");
@@ -210,6 +250,8 @@ mod tests {
             ("engram_consolidate", help_consolidate()),
             ("engram_stats", help_stats()),
             ("engram_status", help_status()),
+            ("engram_attach", help_attach()),
+            ("engram_find", help_find()),
             ("help", help_help()),
         ] {
             assert!(

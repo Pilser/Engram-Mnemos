@@ -67,6 +67,65 @@ pub struct RewardParams {
     pub recall_id: Option<u64>,
 }
 
+/// Params for `engram_attach`. Exactly one source (`path`, `bytes`,
+/// `link_url`, `link_path`) should be set; the registry validates that.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct AttachParams {
+    /// Local file path to stage into the CAS.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// Raw bytes as a JSON array of integers.
+    #[serde(default)]
+    pub bytes: Option<Vec<u8>>,
+    /// Remote URL to register as a link-only artifact.
+    #[serde(default)]
+    pub link_url: Option<String>,
+    /// Canonical local path to register as an external file link.
+    #[serde(default)]
+    pub link_path: Option<String>,
+    /// Why this artifact was attached.
+    pub description: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub domain: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Engram ids to attach the artifact to.
+    #[serde(default)]
+    pub attach_engram: Vec<u64>,
+    #[serde(default)]
+    pub supersedes: Option<u64>,
+    #[serde(default)]
+    pub caption: Option<String>,
+}
+
+/// Params for `engram_find`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct FindParams {
+    /// Text query; optional when `sha256` is given.
+    #[serde(default)]
+    pub query: Option<String>,
+    /// Exact digest lookup; short-circuits every other signal.
+    #[serde(default)]
+    pub sha256: Option<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub domain: Vec<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub tag: Vec<String>,
+    #[serde(default)]
+    pub cross_domain: bool,
+    /// Caller-supplied query embedding. Never produced by this tool.
+    #[serde(default)]
+    pub embedding: Option<Vec<f32>>,
+}
+
 /// Params for the `help` tool.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct HelpParams {
@@ -111,5 +170,32 @@ mod tests {
         let params: HelpParams = serde_json::from_value(json!({ "tool": "engram_recall" }))
             .expect("tool param must deserialize");
         assert_eq!(params.tool.as_deref(), Some("engram_recall"));
+    }
+
+    #[test]
+    fn find_params_keep_caller_embedding_and_default_lists() {
+        let params: FindParams = serde_json::from_value(json!({
+            "query": "spec",
+            "embedding": [0.25, -0.5],
+            "domain": ["medicine"]
+        }))
+        .expect("find params must deserialize");
+        assert_eq!(params.embedding, Some(vec![0.25, -0.5]));
+        assert_eq!(params.limit, None);
+        assert_eq!(params.domain, vec!["medicine".to_string()]);
+        assert!(params.tag.is_empty());
+        assert!(!params.cross_domain);
+    }
+
+    #[test]
+    fn attach_params_default_optional_fields() {
+        let params: AttachParams =
+            serde_json::from_value(json!({"description": "figure", "path": "/tmp/fig.png"}))
+                .expect("attach params must deserialize");
+        assert_eq!(params.description, "figure");
+        assert_eq!(params.path.as_deref(), Some("/tmp/fig.png"));
+        assert!(params.tags.is_empty());
+        assert!(params.attach_engram.is_empty());
+        assert_eq!(params.bytes, None);
     }
 }

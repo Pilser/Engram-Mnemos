@@ -26,6 +26,7 @@
 //! [`StreamableHttpService`]: rmcp::transport::streamable_http_server::StreamableHttpService
 
 mod artifact;
+mod artifact_args;
 mod auth;
 mod client;
 mod cli_args;
@@ -159,10 +160,12 @@ pub fn tools_catalog() -> serde_json::Value {
             {"name": "engram_consolidate", "params": "none"},
             {"name": "engram_stats", "params": "none"},
             {"name": "engram_status", "params": "none"},
+            {"name": "engram_attach", "params": "description*, path?, bytes?, link_url?, link_path?, title?, domain?, kind?, tags?, attach_engram?, supersedes?, caption?"},
+            {"name": "engram_find", "params": "query?|sha256?, limit?=5, domain?, kind?, tag?, cross_domain?, embedding? (never embedded locally)"},
             {"name": "help", "params": "tool?"}
         ]},
         {"endpoint": "/mcp/cli", "transport": "mcp-streamable-http", "tools": [
-            {"name": "engram_cli", "params": "command*, text?, query?, limit?, prev_id?, seq_pos?, follow_seq?, seq_depth?, seq_dir?, attributions?, score?, recall_id?, args? (commands: help, ingest, recall, reward, consolidate, stats, status)"}
+            {"name": "engram_cli", "params": "command*, text?, query?, limit?, prev_id?, seq_pos?, follow_seq?, seq_depth?, seq_dir?, attributions?, score?, recall_id?, args? (commands: help, ingest, recall, reward, consolidate, stats, status, feed, document, link, unlink, links, update, forget, domain, attach, find)"}
         ]},
         {"endpoint": "/<command>", "transport": "http-mirror", "tools": mirror_tools}
     ])

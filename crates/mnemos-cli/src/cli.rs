@@ -1,3 +1,4 @@
+use mnemos_artifacts::ArtifactRegistry;
 use mnemos_consolidation::ConsolidationPipeline;
 use mnemos_contradiction::ContradictionDetector;
 use mnemos_core::{MnemosError, Result};
@@ -27,6 +28,10 @@ pub struct Cli {
     /// `mnemos-mcp-protocol` crate, which owns all three. This field exists
     /// so a detector handle can travel with the facade for future use.
     pub(crate) detector: Option<ContradictionDetector>,
+    /// Artifact registry for `attach` / `find`; `None` until configured by
+    /// the binary via [`Cli::with_artifact_registry`]. Calls made without it
+    /// fail with a reason instead of pretending nothing was found.
+    pub(crate) artifacts: Option<ArtifactRegistry>,
     /// Optional mitosis splitter for aggressive consolidation.
     pub(crate) mitosis: Option<MitosisSplitter>,
     /// Last-seen `source_count` per concept id. A concept whose count hasn't
@@ -59,6 +64,7 @@ impl Cli {
             storage,
             artifact_dir: None,
             detector: None,
+            artifacts: None,
             mitosis: None,
             seen_source_counts: Mutex::new(std::collections::HashMap::new()),
             crystallized: Mutex::new(std::collections::HashSet::new()),
@@ -83,6 +89,18 @@ impl Cli {
     #[must_use]
     pub fn with_contradiction_detector(mut self, d: ContradictionDetector) -> Self {
         self.detector = Some(d);
+        self
+    }
+
+    /// Attach an [`ArtifactRegistry`] to the facade (builder style).
+    ///
+    /// Without it, [`Cli::attach`] and [`Cli::find_artifacts`] return a
+    /// storage error naming the missing registry: an empty result would be a
+    /// lie about an unconfigured process. No existing method changes
+    /// behaviour when it is present.
+    #[must_use]
+    pub fn with_artifact_registry(mut self, registry: ArtifactRegistry) -> Self {
+        self.artifacts = Some(registry);
         self
     }
 

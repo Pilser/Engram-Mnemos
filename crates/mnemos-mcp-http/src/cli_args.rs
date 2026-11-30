@@ -8,8 +8,16 @@ use serde_json::Value;
 
 use crate::request::{get_bool, get_str, get_u64};
 
+// Artifact parsers live in their own module to keep this file under 500
+// lines; re-exported here so `cli_rpc` imports all field parsers from one path.
+pub(crate) use crate::artifact_args::{parse_attach_request, parse_find_options};
+
 /// A required string, rejecting a blank value with a usage hint.
-fn required_str<'a>(req: &'a Value, key: &str, usage: &str) -> Result<&'a str, (u16, String)> {
+pub(crate) fn required_str<'a>(
+    req: &'a Value,
+    key: &str,
+    usage: &str,
+) -> Result<&'a str, (u16, String)> {
     get_str(req, key)
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| (400, format!("{usage}: missing {key}")))
@@ -20,7 +28,7 @@ fn required_u64(req: &Value, key: &str, usage: &str) -> Result<u64, (u16, String
     get_u64(req, key).ok_or_else(|| (400, format!("{usage}: missing {key}")))
 }
 
-fn optional_str(req: &Value, key: &str) -> Option<String> {
+pub(crate) fn optional_str(req: &Value, key: &str) -> Option<String> {
     get_str(req, key).map(str::to_string)
 }
 

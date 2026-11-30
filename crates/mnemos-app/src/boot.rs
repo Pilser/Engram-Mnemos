@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use mnemos_artifacts::{ArtifactRegistry, Cas};
 use mnemos_cli::{Cli, INDEX_VERSION};
 use mnemos_concept_extractor::LlmConceptExtractor;
 use mnemos_consolidation::ConsolidationPipeline;
@@ -439,12 +440,19 @@ pub(crate) async fn build_cli(config: &MnemosConfig, storage: Storage) -> Result
     if let Some(gateway) = gateway.as_ref() {
         consolidation = consolidation.with_gateway(Arc::clone(gateway));
     }
+    let artifacts = ArtifactRegistry::new(
+        storage.clone(),
+        Cas::new(config.artifacts.effective_dir(&config.storage)),
+        build_embedding_provider(&config.llm)?,
+        config.artifacts.clone(),
+    );
     Ok(Arc::new(
         Cli::new(ingestion, retrieval, consolidation, storage)
             // Honour MNEMOS_ARTIFACTS_DIR so forget --delete-bytes removes the
             // same CAS file ingestion wrote, not a guessed data-root path.
             .with_artifact_dir(config.artifacts.effective_dir(&config.storage))
             .with_contradiction_detector(detector_for_cli)
+            .with_artifact_registry(artifacts)
             .with_mitosis_splitter(splitter_for_cli),
     ))
 }

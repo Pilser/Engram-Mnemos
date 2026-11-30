@@ -3,13 +3,17 @@
 //! Every method is a thin wrapper over [`mnemos_cli::Cli`] and returns its
 //! payload as a JSON string; failures become [`ErrorData`] internal errors.
 
+use std::path::PathBuf;
+
 use rmcp::{
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
     tool, tool_router, ErrorData,
 };
 use serde::Serialize;
 
-use crate::{HelpParams, IngestParams, MnemosMcpTools, RecallParams, RewardParams};
+use crate::{
+    AttachParams, FindParams, HelpParams, IngestParams, MnemosMcpTools, RecallParams, RewardParams,
+};
 
 /// Build the router from the tool methods below.
 ///
@@ -202,6 +206,63 @@ impl MnemosMcpTools {
         }))
     }
 
+    /// Attach a file or link as a content-addressed artifact.
+    #[tool(
+        name = "engram_attach",
+        description = "Attach a file, byte array, URL, or external path as a content-addressed artifact. Requires description. Returns {artifact_id, deduped} as JSON. Call help with tool=\"engram_attach\" for full usage."
+    )]
+    pub async fn attach(
+        &self,
+        Parameters(params): Parameters<AttachParams>,
+    ) -> Result<String, ErrorData> {
+        let request = mnemos_cli::AttachRequest {
+            path: params.path.map(PathBuf::from),
+            bytes: params.bytes,
+            link_url: params.link_url,
+            link_path: params.link_path.map(PathBuf::from),
+            title: params.title.unwrap_or_default(),
+            description: params.description,
+            tags: params.tags,
+            kind: params.kind.unwrap_or_default(),
+            domain: params.domain.unwrap_or_default(),
+            attach_to: params.attach_engram,
+            supersedes: params.supersedes,
+            caption: params.caption.unwrap_or_default(),
+        };
+        let outcome = self.cli.attach(request).await.map_err(internal_error)?;
+        to_json_string(serde_json::json!({
+            "artifact_id": outcome.artifact_id,
+            "deduped": outcome.deduped,
+        }))
+    }
+
+    /// Find artifacts by sha or fused text/vector discovery.
+    #[tool(
+        name = "engram_find",
+        description = "Find artifacts by exact sha256 or by text, optionally fused with a caller-supplied embedding. Never embeds locally. Returns {results: [...]} as JSON. Call help with tool=\"engram_find\" for full usage."
+    )]
+    pub async fn find(
+        &self,
+        Parameters(params): Parameters<FindParams>,
+    ) -> Result<String, ErrorData> {
+        let options = mnemos_cli::FindOptions {
+            query: params.query,
+            sha256: params.sha256,
+            limit: params.limit.unwrap_or(5),
+            domains: params.domain,
+            cross_domain: params.cross_domain,
+            kind: params.kind,
+            tags: params.tag,
+            embedding: params.embedding,
+        };
+        let hits = self
+            .cli
+            .find_artifacts(options)
+            .await
+            .map_err(internal_error)?;
+        to_json_string(serde_json::json!({ "results": hits }))
+    }
+
     /// Get usage help for a tool (or all tools when `tool` is omitted).
     ///
     /// Layer-2 help: returns full param specs, types, and example JSON for
@@ -223,10 +284,12 @@ impl MnemosMcpTools {
             Some("engram_consolidate") => crate::help_consolidate(),
             Some("engram_stats") => crate::help_stats(),
             Some("engram_status") => crate::help_status(),
+            Some("engram_attach") => crate::help_attach(),
+            Some("engram_find") => crate::help_find(),
             Some("help") => crate::help_help(),
             Some(other) => {
                 return Err(ErrorData::invalid_params(
-                    format!("unknown tool: {other}. valid: engram_ingest, engram_recall, engram_reward, engram_consolidate, engram_stats, engram_status, help"),
+                    format!("unknown tool: {other}. valid: engram_ingest, engram_recall, engram_reward, engram_consolidate, engram_stats, engram_status, engram_attach, engram_find, help"),
                     None,
                 ));
             }

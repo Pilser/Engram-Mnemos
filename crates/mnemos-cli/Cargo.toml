@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 mnemos-core = { workspace = true }
 mnemos-storage = { path = "../mnemos-storage" }
+mnemos-artifacts = { path = "../mnemos-artifacts" }
 mnemos-ingestion = { path = "../mnemos-ingestion" }
 mnemos-retrieval = { path = "../mnemos-retrieval" }
 mnemos-consolidation = { path = "../mnemos-consolidation" }
