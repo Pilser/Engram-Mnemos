@@ -58,7 +58,7 @@ unchanged, `ensure_indexes` creates all nine.
 | WP | Slices | Status | Owner | Notes |
 |---|---|---|---|---|
 | WP-14 Telemetry & status | S-4 | todo | — | needs WP-10..WP-13 |
-| WP-15 Testing & gates | S-5 | todo | — | last; turns invariants into CI |
+| WP-15 Testing & gates | S-5 | **done** | worker / hy4 | **`test-all` green** (`46335989996`): 19 suites, ~250 tests. Found 3 real bugs on first execution. C9/C10/C11 not written (features absent); C7 `#[ignore]` (no query-count seam). |
 
 ---
 
