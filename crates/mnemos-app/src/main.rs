@@ -67,6 +67,10 @@ async fn run(argv: Vec<String>) -> i32 {
         | Command::DocumentCreate { .. }
         | Command::DocumentInfo { .. }
         | Command::DocumentForget { .. }
+        | Command::Feed { .. }
+        | Command::Domain { .. }
+        | Command::Attach { .. }
+        | Command::Find { .. }
         | Command::Setup | Command::Consolidate | Command::Stats | Command::Status => {
             dispatch(command).await
         }

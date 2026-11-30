@@ -1,4 +1,5 @@
-/// Agent-focused usage: the 6 memory commands (for `help`/`--help`/`-h` and invalid).
+/// Agent-focused usage: memory, document, artifact and domain commands
+/// (for `help`/`--help`/`-h` and invalid).
 pub(crate) fn usage() -> &'static str {
     "usage: engram <command> [args]\n\
       capability: episodic memory with optional sequential story chains (TemporalSequence); every recall must be rewarded via reward (use recall_id from recall); recall answers \"I don't know\" when nothing is relevant; learning is automatic (just recall+reward) — run status to see its state\n\
@@ -19,6 +20,10 @@ pub(crate) fn usage() -> &'static str {
       \x20 links <id>                          list both directions of a node's edges with ids\n\
       \x20 update <id> [--title STR] [--description TEXT] [--domain SLUG]  patch a node\n\
       \x20 forget engram|document|artifact <id> [--hard] [--delete-bytes] [--force]  delete (bytes only on explicit opt-in)\n\
+      \x20 feed <document_id> [--from N] [--limit N]  print ordered document chunks (default from=0 limit=20)\n\
+      \x20 domain add|list|review|promote|policy|quarantine  manage domains, routing policy and quarantine\n\
+      \x20 attach PATH --describe TEXT [--title STR] [--domain SLUG] [--kind STR] [--tag STR REPEATABLE] [--attach-engram N REPEATABLE] [--supersedes N]  register an artifact\n\
+      \x20 find STR [--sha STR] [--limit N] [--domain SLUG REPEATABLE] [--kind STR] [--tag STR REPEATABLE] [--cross-domain] [--embedding CSV]  find artifacts (text-only unless --embedding is supplied)\n\
       \x20 stats                               print memory stats as JSON\n\
       \x20 status                              check embedding + LLM reachability, memory stats, and learning state (model seed|local, feedback reward_events, alpha, shadow|active)"
 }
@@ -44,6 +49,10 @@ pub(crate) fn usage_all() -> &'static str {
       \x20 links <id>                          list both directions of a node's edges with edge ids (use with unlink --edge-id)\n\
       \x20 update <id> [--title STR] [--description TEXT] [--domain SLUG]  patch a node (description re-embeds an Artifact)\n\
       \x20 forget engram|document|artifact <id> [--hard] [--delete-bytes] [--force]  default keeps bytes; --hard drops document chunks; bytes deleted only when the sha is unshared\n\
+      \x20 feed <document_id> [--from N] [--limit N]  print ordered document chunks (default from=0 limit=20)\n\
+      \x20 domain add|list|review|promote|policy|quarantine  add/list domains, review quarantined engrams, promote, set routing policy or quarantine\n\
+      \x20 attach PATH --describe TEXT [--title STR] [--domain SLUG] [--kind STR] [--tag STR REPEATABLE] [--attach-engram N REPEATABLE] [--supersedes N]  register an artifact\n\
+      \x20 find STR [--sha STR] [--limit N] [--domain SLUG REPEATABLE] [--kind STR] [--tag STR REPEATABLE] [--cross-domain] [--embedding CSV]  find artifacts (text-only unless --embedding is supplied; never embeds locally)\n\
       \x20 setup                               create Engram vector index (dim from env EMBEDDING_DIM)\n\
       \x20 stats                               print memory stats as JSON\n\
       \x20 status                              check embedding + LLM reachability, memory stats, and learning state (model seed|local, feedback reward_events, alpha, shadow|active)\n\
@@ -58,5 +67,8 @@ pub(crate) fn usage_all() -> &'static str {
       \n\
       env:\n\
       \x20 LLM_PROVIDER=openai|xai|anthropic|ollama (default openai)\n\
-      \x20 EMBEDDING_PROVIDER=openai|local      (default openai)"
+      \x20 EMBEDDING_PROVIDER=openai|local      (default openai)\n\
+      \x20 MNEMOS_UNIX_SOCKET=PATH             adds a unix listener; TCP stays on unless MNEMOS_TCP_ENABLED=0\n\
+      \x20 MNEMOS_TCP_ENABLED=1|0              0 with MNEMOS_UNIX_SOCKET set = socket-only; both off refuses to start\n\
+      \x20 MNEMOS_SOCKET=PATH                   client socket for CLI/bridge; overrides MNEMOS_MCP_HOST and MNEMOS_MCP_PORT"
 }

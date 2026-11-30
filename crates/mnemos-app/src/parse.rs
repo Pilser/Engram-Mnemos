@@ -1,15 +1,25 @@
 use crate::command::Command;
 
+mod attach;
 mod document;
 mod domain;
+mod domain_admin;
+mod feed;
+mod find;
 mod graph;
 mod ingest;
 
 #[cfg(test)]
+mod new_commands_tests;
+#[cfg(test)]
 mod tests;
 
+use self::attach::parse_attach;
 use self::document::parse_document;
 use self::domain::{parse_forget, parse_setup, parse_update};
+use self::domain_admin::parse_domain_command;
+use self::feed::parse_feed;
+use self::find::parse_find;
 use self::graph::{parse_link, parse_links, parse_unlink};
 use self::ingest::{parse_ingest, parse_recall, parse_reward};
 
@@ -35,6 +45,10 @@ pub(crate) fn parse_args(argv: &[String]) -> Command {
         "update" => parse_update(&rest),
         "forget" => parse_forget(&rest),
         "document" => parse_document(&rest),
+        "feed" => parse_feed(&rest),
+        "domain" => parse_domain_command(&rest),
+        "attach" => parse_attach(&rest),
+        "find" => parse_find(&rest),
         "consolidate" => Command::Consolidate,
         "setup" => parse_setup(&rest),
         "stats" => Command::Stats,

@@ -61,6 +61,10 @@ pub(crate) async fn dispatch(command: Command) -> i32 {
             | Command::DocumentCreate { .. }
             | Command::DocumentInfo { .. }
             | Command::DocumentForget { .. }
+            | Command::Feed { .. }
+            | Command::Domain { .. }
+            | Command::Attach { .. }
+            | Command::Find { .. }
             | Command::Consolidate
             | Command::Stats
             | Command::Setup
@@ -169,7 +173,14 @@ pub(crate) async fn dispatch(command: Command) -> i32 {
                 1
             }
         },
-        Command::Help
+        // These four are daemon-only: they were forwarded above (or failed
+        // fast with the "daemon is not running" error), so they never reach a
+        // locally opened storage handle.
+        Command::Feed { .. }
+        | Command::Domain { .. }
+        | Command::Attach { .. }
+        | Command::Find { .. }
+        | Command::Help
         | Command::HelpAll
         | Command::TrainReranker
         | Command::Invalid {

@@ -1,6 +1,50 @@
 /// Default result count for `engram recall` when `--limit` is omitted.
 pub(crate) const DEFAULT_RECALL_LIMIT: usize = 5;
 
+/// Default result count for `engram feed` when `--limit` is omitted.
+pub(crate) const DEFAULT_FEED_LIMIT: usize = 20;
+
+/// Default result count for `engram find` when `--limit` is omitted.
+pub(crate) const DEFAULT_FIND_LIMIT: usize = 5;
+
+/// Default batch for `engram domain review` when `--limit` is omitted.
+pub(crate) const DEFAULT_DOMAIN_REVIEW_LIMIT: usize = 20;
+
+/// One `engram domain <subcommand>` operation.
+#[derive(Debug, PartialEq)]
+pub(crate) enum DomainCommand {
+    /// `domain add <name> [--description TEXT] [--parent SLUG]`.
+    Add {
+        name: String,
+        description: String,
+        parent: Option<String>,
+    },
+    /// `domain list [--quarantined-only]`.
+    List {
+        quarantined_only: bool,
+    },
+    /// `domain review [--limit N]` — quarantined engrams awaiting review.
+    Review {
+        limit: usize,
+    },
+    /// `domain promote <id> --to SLUG`.
+    Promote {
+        engram_id: u64,
+        to: String,
+    },
+    /// `domain policy --domain SLUG --tau-route-in F --tau-route-out F`.
+    Policy {
+        domain: String,
+        tau_route_in: f64,
+        tau_route_out: f64,
+    },
+    /// `domain quarantine <name> [--quarantine BOOL]` (default `true`).
+    Quarantine {
+        name: String,
+        quarantine: bool,
+    },
+}
+
 /// Which object `engram forget` removes (first positional after the verb).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ForgetKind {
@@ -111,6 +155,40 @@ pub(crate) enum Command {
     Help,
     /// `help-all` / `--help-all` (operator: all commands).
     HelpAll,
+    /// `feed <document_id> [--from N] [--limit N]` — ordered document chunks.
+    Feed {
+        document_id: u64,
+        from: usize,
+        limit: usize,
+    },
+    /// `domain add|list|review|promote|policy|quarantine` — domain administration.
+    Domain(DomainCommand),
+    /// `attach <path> --describe TEXT [--title STR] [--domain SLUG] [--kind STR]
+    /// [--tag STR]... [--attach-engram N]... [--supersedes N]` — register an artifact.
+    Attach {
+        path: String,
+        description: String,
+        title: Option<String>,
+        domain: Option<String>,
+        kind: Option<String>,
+        tags: Vec<String>,
+        attach_engram: Vec<u64>,
+        supersedes: Option<u64>,
+        caption: Option<String>,
+    },
+    /// `find STR [--sha STR] [--limit N] [--domain SLUG]... [--kind STR]
+    /// [--tag STR]... [--cross-domain] [--embedding CSV]` — artifact discovery.
+    /// `embedding` is caller-supplied; `None` means text-only, never local embedding.
+    Find {
+        query: Option<String>,
+        sha: Option<String>,
+        limit: usize,
+        domains: Vec<String>,
+        kind: Option<String>,
+        tags: Vec<String>,
+        cross_domain: bool,
+        embedding: Option<Vec<f32>>,
+    },
     /// Anything unparseable; `message` is shown alongside the usage text.
     Invalid {
         message: String,
