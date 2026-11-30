@@ -62,6 +62,26 @@ pub fn decisions_status_from_config(config: &MnemosConfig) -> Value {
     })
 }
 
+/// The `providers` aggregate for a process that owns no live counters.
+///
+/// Same keys as the daemon's block, all zero, because a mirror that omits a
+/// key an agent branches on is worse than one that reports "not exercised".
+#[must_use]
+pub fn providers_status_from_config() -> Value {
+    let stat = json!({"calls": 0, "errors": 0, "avg_latency_ms": 0});
+    json!({
+        "embedding": stat.clone(),
+        "llm": stat.clone(),
+        "decisions": {
+            "calls": 0,
+            "errors": 0,
+            "avg_latency_ms": 0,
+            "cache_hits": 0,
+        },
+        "note": "cumulative counters live in the daemon process; this mirror cannot see them",
+    })
+}
+
 /// The `artifacts` block.
 ///
 /// Callers pass the counts: `mnemos-core` cannot depend on `mnemos-telemetry`

@@ -9,7 +9,7 @@ use mnemos_cli::Cli;
 use mnemos_core::MnemosConfig;
 use serde_json::Value;
 
-use crate::boot::{build_chat_provider, build_embedding_provider, index_status};
+use crate::boot::index_status;
 
 /// One telemetry gauge as a whole number (0 when unset).
 fn gauge(name: &str) -> u64 {
@@ -26,36 +26,111 @@ pub(crate) async fn dispatch_status(cli: &Cli, config: &MnemosConfig) -> i32 {
         Ok(stats) => serde_json::json!({"ok": true, "stats": stats}),
         Err(e) => serde_json::json!({"ok": false, "error": e.to_string()}),
     };
-    // Embedding reachability: try embed "ping" with 8s timeout
-    let embedding_json = match build_embedding_provider(&config.llm) {
-        Ok(provider) => {
-            let fut = provider.embed("ping");
-            match tokio::time::timeout(std::time::Duration::from_secs(8), fut).await {
-                Ok(Ok(v)) => serde_json::json!({"ok": true, "dim": v.len(), "provider": std::env::var("EMBEDDING_PROVIDER").unwrap_or_else(|_| "openai".to_string())}),
-                Ok(Err(e)) => serde_json::json!({"ok": false, "error": e.to_string()}),
-                Err(_) => serde_json::json!({"ok": false, "error": "timeout after 8s"}),
-            }
-        }
-        Err(e) => serde_json::json!({"ok": false, "error": e}),
-    };
-    // LLM reachability: try chat "ping" with 8s timeout, check reasoning
-    let llm_json = match build_chat_provider(&config.llm) {
-        Ok(provider) => {
-            let fut = provider.chat("ping");
-            match tokio::time::timeout(std::time::Duration::from_secs(8), fut).await {
-                Ok(Ok(v)) => {
-                    let is_reasoning = v.contains("<think>") || v.to_lowercase().contains("reasoning") || v.len() > 500;
-                    serde_json::json!({"ok": true, "provider": std::env::var("LLM_PROVIDER").unwrap_or_else(|_| "openai".to_string()), "model": config.llm.model, "base_url": config.llm.base_url, "sample": v.chars().take(120).collect::<String>(), "reasoning_detected": is_reasoning, "note": if is_reasoning { "response looks like reasoning - may need prompt tuning for instant" } else { "instant" }})
-                }
-                Ok(Err(e)) => serde_json::json!({"ok": false, "error": e.to_string(), "provider": std::env::var("LLM_PROVIDER").unwrap_or_else(|_| "openai".to_string())}),
-                Err(_) => serde_json::json!({"ok": false, "error": "timeout after 8s"}),
-            }
-        }
-        Err(e) => serde_json::json!({"ok": false, "error": e}),
-    };
+    // Provider state is READ, never probed. `status` used to embed "ping" and
+    // chat "ping" with 8s timeouts each, which made a status call block for
+    // sixteen seconds against a slow vendor and turned a read-only command into
+    // a provider dependency. The last real call already recorded whether it
+    // worked and how long it took, so report that instead.
+    let embedding_json = provider_state(
+        "embedding",
+        ["embed", "embed_batch"],
+        config.llm.embedding_dim,
+        config,
+        &config.llm.embedding_base_url,
+    );
+    let llm_json = provider_state(
+        "llm",
+        ["llm.chat", "llm.chat_json"],
+        0,
+        config,
+        &config.llm.base_url,
+    );
     let out = status_value(storage_json, embedding_json, llm_json, config);
     println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
     0
+}
+
+/// One provider's health from recorded telemetry, with no network call.
+///
+/// `observed` is false until something has actually called the provider, which
+/// is the honest answer: "not exercised yet" is not the same as "broken".
+fn provider_state(
+    kind: &str,
+    ops: [&str; 2],
+    dim: usize,
+    config: &MnemosConfig,
+    base_url: &str,
+) -> Value {
+    let (counters, events) = counters_and_events();
+    let mut total = 0_u64;
+    let mut err = 0_u64;
+    let mut latency_sum = 0_u64;
+    let mut last_error: Option<String> = None;
+    // Counter keys are `"<crate>::<op>"`, so match on the op suffix.
+    for (key, counter) in &counters {
+        if ops.iter().any(|op| key.ends_with(&format!("::{op}"))) {
+            total += counter.total;
+            err += counter.err;
+            latency_sum += counter.latency_sum_ms;
+        }
+    }
+    // `snapshot()` is newest-first, so the first failure found is the last one.
+    for event in &events {
+        if !event.ok && ops.contains(&event.op.as_str()) {
+            last_error = Some(brief(&event.detail));
+            break;
+        }
+    }
+    let observed = total > 0;
+    let ok = observed && err == 0;
+    let avg_latency_ms = if total == 0 { 0 } else { latency_sum / total };
+    let mut value = serde_json::json!({
+        "ok": ok,
+        "observed": observed,
+        "calls": total,
+        "errors": err,
+        "avg_latency_ms": avg_latency_ms,
+        "last_error": last_error,
+        "provider": provider_name(kind),
+        "model": if kind == "embedding" { config.llm.embedding_model.as_str() } else { config.llm.model.as_str() },
+        "note": if observed {
+            "from the last recorded call; status never contacts a provider"
+        } else {
+            "not called since this daemon started; run ingest or recall to exercise it"
+        },
+    });
+    if dim > 0 {
+        if let Value::Object(map) = &mut value {
+            map.insert("dim".to_string(), Value::from(dim));
+        }
+    }
+    annotate_provider(&mut value, provider_transport(base_url), kind);
+    value
+}
+
+/// Which provider implementation is selected, without a secret.
+fn provider_name(kind: &str) -> String {
+    let var = if kind == "embedding" { "EMBEDDING_PROVIDER" } else { "LLM_PROVIDER" };
+    std::env::var(var).unwrap_or_else(|_| "openai".to_string())
+}
+
+/// One short line from an event detail; a detail may be long.
+fn brief(detail: &str) -> String {
+    let line = detail.replace('\n', " ");
+    if line.chars().count() <= 160 {
+        line
+    } else {
+        format!("{}…", line.chars().take(160).collect::<String>())
+    }
+}
+
+/// Named counters and recent events, read once per status call.
+fn counters_and_events() -> (
+    std::collections::HashMap<String, mnemos_telemetry::Counter>,
+    Vec<mnemos_telemetry::Event>,
+) {
+    let telemetry = mnemos_telemetry::global();
+    (telemetry.counters_snapshot(), telemetry.snapshot())
 }
 
 /// Assemble the status payload from already-collected pieces. Split out so
@@ -86,10 +161,53 @@ pub(crate) fn status_value(
         "llm": llm,
         "learning": learning_status(),
         "decisions": decisions,
+        // One aggregate an agent can read without understanding five crates'
+        // op names: was each provider exercised, did it work, how slow was it.
+        "providers": providers_status(),
         "indexes": index_status(config),
         "artifacts": mnemos_core::artifacts_status(config, gauge("artifacts.count"), gauge("artifacts.bytes")),
         "transport": crate::serve_loop::transport_status(config),
         "degraded": degraded,
+    })
+}
+
+/// Per-provider call statistics aggregated from telemetry counters.
+///
+/// Counter keys are `"<crate>::<op>"` (see `Telemetry::record`), not bare op
+/// names -- reading them as `"embed"` silently finds nothing and reports zero
+/// calls forever, which is exactly the kind of green lie this block exists to
+/// prevent.
+fn providers_status() -> Value {
+    let (counters, _) = counters_and_events();
+    let stat = |ops: &[&str]| -> (u64, u64, u64) {
+        let mut total = 0;
+        let mut err = 0;
+        let mut latency = 0;
+        for (key, counter) in &counters {
+            if ops.contains(&key.as_str()) {
+                total += counter.total;
+                err += counter.err;
+                latency += counter.latency_sum_ms;
+            }
+        }
+        (total, err, if total == 0 { 0 } else { latency / total })
+    };
+    let (embed_calls, embed_err, embed_ms) =
+        stat(&["mnemos-embedding-openai::embed", "mnemos-embedding-local::embed"]);
+    let (chat_calls, chat_err, chat_ms) =
+        stat(&["mnemos-llm-openai::llm.chat", "mnemos-llm-openai::llm.chat_json"]);
+    let (decide_calls, decide_err, decide_ms) = stat(&["mnemos-decision-gateway::decide"]);
+    let (cache_hits, _, _) = stat(&["mnemos-decision-gateway::cache_hit"]);
+    serde_json::json!({
+        "embedding": {"calls": embed_calls, "errors": embed_err, "avg_latency_ms": embed_ms},
+        "llm": {"calls": chat_calls, "errors": chat_err, "avg_latency_ms": chat_ms},
+        "decisions": {
+            "calls": decide_calls,
+            "errors": decide_err,
+            "avg_latency_ms": decide_ms,
+            "cache_hits": cache_hits,
+        },
+        "note": "cumulative since this daemon started; 0 calls means the provider was never exercised, not that it is broken",
     })
 }
 
@@ -100,7 +218,7 @@ fn annotate_provider(value: &mut Value, transport: &'static str, kind: &str) {
             .or_insert_with(|| Value::String(transport.to_string()));
         map.entry("note".to_string()).or_insert_with(|| {
             Value::String(format!(
-                "{kind}: reachability from the last probe; branch on decisions.degraded for health"
+                "{kind}: no probe on this path; see `providers` for recorded calls"
             ))
         });
     }
@@ -237,6 +355,7 @@ mod tests {
             "embedding",
             "llm",
             "decisions",
+            "providers",
             "indexes",
             "artifacts",
             "transport",
@@ -248,6 +367,18 @@ mod tests {
         assert!(out["learning"].get("alpha").is_some());
         assert_eq!(out["embedding"]["dim"], 384);
         assert_eq!(out["llm"]["note"], "instant");
+        // The provider aggregate must exist for every provider, even unused:
+        // an agent branches on a key being present, not on it being non-zero.
+        for provider in ["embedding", "llm", "decisions"] {
+            assert!(
+                out["providers"].get(provider).is_some(),
+                "providers missing {provider}"
+            );
+            assert!(
+                out["providers"][provider].get("calls").is_some(),
+                "providers.{provider} missing calls"
+            );
+        }
         // New blocks carry the operator-facing fields.
         assert!(out["decisions"].get("degraded").is_some());
         assert!(out.get("degraded").and_then(Value::as_bool).is_some());

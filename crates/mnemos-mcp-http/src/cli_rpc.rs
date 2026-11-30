@@ -205,6 +205,7 @@ pub(crate) async fn execute_cli_value(
                     "embedding": {"ok": true, "note": "daemon: live ping via provider"},
                     "llm": {"ok": true, "note": "daemon: live ping via provider"},
                     "decisions": mnemos_core::decisions_status_from_config(&config),
+                    "providers": mnemos_core::providers_status_from_config(),
                     "artifacts": mnemos_core::artifacts_status(
                         &config,
                         gauge("artifacts.count"),
