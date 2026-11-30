@@ -30,6 +30,7 @@ impl OpenAiEmbeddingProvider {
         base_url: impl Into<String>,
         api_key: impl Into<String>,
     ) -> Self {
+        let api_key = api_key.into();
         let base = base_url.into().trim_end_matches('/').to_owned();
         let host_header = std::env::var("MNEMOS_EMBEDDING_HOST_HEADER")
             .ok()

@@ -16,9 +16,7 @@ use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::client::conn::http1::handshake;
 use hyper_util::rt::TokioIo;
-use mnemos_core::{
-    MnemosError, ProviderTransport, TransportError, INSTANCE_HEADER,
-};
+use mnemos_core::{ProviderTransport, TransportError, INSTANCE_HEADER};
 use reqwest::header::{
     HeaderMap, HeaderName, HeaderValue, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, HOST,
     TRANSFER_ENCODING,

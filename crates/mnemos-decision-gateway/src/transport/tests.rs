@@ -6,6 +6,7 @@ use crate::{DecisionKind, DecisionProvider, GatewayError, Question};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use tokio::io::AsyncRead;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UnixListener};
@@ -185,9 +186,12 @@ fn scheme_selection_names_unknown_values() {
     let http = transport_from_base("http://localhost:11434/v1", HOST, headers(""))
         .expect("http");
     assert_eq!(http.describe(), "tcp");
-    let err = transport_from_base("bogus://host", HOST, headers(""))
-        .expect_err("unknown scheme");
-    assert!(err.to_string().contains("bogus://host"), "{err}");
+    // `expect_err` needs `Debug` on the Ok type, and `Box<dyn ProviderTransport>`
+    // is not Debug, so match explicitly.
+    match transport_from_base("bogus://host", HOST, headers("")) {
+        Ok(_) => panic!("unknown scheme must be rejected"),
+        Err(err) => assert!(err.to_string().contains("bogus://host"), "{err}"),
+    }
 }
 
 #[tokio::test]

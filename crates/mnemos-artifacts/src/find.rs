@@ -1,20 +1,18 @@
 //! API-free artifact discovery: text + vector + exact, fused by RRF.
 //!
 //! `find` never calls an embedding provider, an LLM, or a decision gateway.
-//! The vector leg uses a deterministic local bag-of-words projection so the
-//! result is byte-for-byte identical when every provider is dead. BM25 is
-//! normalised before fusion because it is unbounded; a raw BM25 score is
-//! never compared with a cosine/rank signal.
+//! The caller supplies a query embedding for the vector leg; when it does
+//! not, the vector leg is skipped and the result is text-only. BM25 is
+//! normalised before fusion because it is unbounded, so a raw BM25 score is
+//! never compared with a cosine.
 
 use crate::queries::get_artifact_by_sha;
 use crate::queries_find::{artifacts_for_engrams, search_artifacts_text, search_artifacts_vector};
 use crate::rows::{first_row, json_id};
 use crate::{storage_error, to_i64};
-use mnemos_core::{embedding_dim_from_env, Artifact, ArtifactRef, Result};
+use mnemos_core::{Artifact, ArtifactRef, Result};
 use serde_json::Value;
-use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
 
 /// One discovery result. `matched` is the union of the signals that found it.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

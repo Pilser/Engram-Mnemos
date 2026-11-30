@@ -65,15 +65,12 @@ mod tests {
         assert_eq!(report.by_domain["cooking"].promoted, 1);
         assert_eq!(report.by_domain[DOMAIN_SHARED].pruned, 1);
 
-        assert_eq!(report.pruned, report.by_domain.values().map(|c| c.pruned).sum());
-        assert_eq!(
-            report.compressed,
-            report.by_domain.values().map(|c| c.compressed).sum()
-        );
-        assert_eq!(
-            report.promoted,
-            report.by_domain.values().map(|c| c.promoted).sum()
-        );
+        let sum = |f: fn(&mnemos_core::DomainCounters) -> u64| -> u64 {
+            report.by_domain.values().map(f).sum()
+        };
+        assert_eq!(report.pruned, sum(|c| c.pruned));
+        assert_eq!(report.compressed, sum(|c| c.compressed));
+        assert_eq!(report.promoted, sum(|c| c.promoted));
     }
 
     #[test]
