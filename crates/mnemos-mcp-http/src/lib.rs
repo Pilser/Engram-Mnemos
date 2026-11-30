@@ -27,6 +27,7 @@
 
 mod artifact;
 mod auth;
+mod client;
 mod cli_rpc;
 mod mirror;
 mod request;
@@ -34,14 +35,17 @@ mod response;
 mod router;
 mod serve;
 mod telemetry;
+mod unix;
 
 // `artifact.rs` resolves this alias through `super::HttpBody`.
 pub(crate) use response::HttpBody;
 
 pub use artifact::{ArtifactLookup, ArtifactSource, DownloadMeta, UnavailableSource};
 pub use auth::is_authorized;
+pub use client::post_json_over_unix;
 pub use mirror::mirror_command;
 pub use serve::{bind_listener, serve, serve_on, serve_on_with_artifacts};
+pub use unix::{bind_unix, serve_on_unix, serve_on_unix_with_artifacts, SocketGuard};
 
 /// Default port when `MNEMOS_MCP_PORT` is unset or unparsable.
 pub const DEFAULT_MCP_PORT: u16 = 4545;

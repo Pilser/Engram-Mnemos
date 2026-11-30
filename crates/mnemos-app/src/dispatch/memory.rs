@@ -206,6 +206,7 @@ pub(crate) async fn dispatch_status(cli: &Cli, config: &MnemosConfig) -> i32 {
         "llm": llm_json,
         "learning": learning_status(),
         "indexes": index_status(config),
+        "transport": crate::serve_loop::transport_status(config),
     });
     println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
     0

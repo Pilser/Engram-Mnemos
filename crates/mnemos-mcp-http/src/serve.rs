@@ -75,10 +75,10 @@ pub(crate) fn learning_summary() -> serde_json::Value {
 }
 
 /// Minimal Tokio ↔ hyper IO adapter (avoids a `hyper-util` dependency).
-struct TokioIo<T>(T);
+pub(crate) struct TokioIo<T>(T);
 
 impl<T> TokioIo<T> {
-    fn new(inner: T) -> Self {
+    pub(crate) fn new(inner: T) -> Self {
         Self(inner)
     }
 }
@@ -243,7 +243,7 @@ pub async fn serve(protocol: ProtocolTools, cli: Arc<Cli>) -> mnemos_core::Resul
 
 /// Cloneable bundle of the three rmcp services plus the daemon `Cli`.
 #[derive(Clone)]
-struct Services {
+pub(crate) struct Services {
     protocol_service: StreamableHttpService<Arc<ProtocolTools>, LocalSessionManager>,
     tools_service:
         StreamableHttpService<mnemos_mcp_tools::MnemosMcpTools, LocalSessionManager>,
@@ -254,7 +254,7 @@ struct Services {
 }
 
 /// Build one instance of each service (factories clone per connection).
-fn build_services(
+pub(crate) fn build_services(
     protocol: ProtocolTools,
     cli: Arc<Cli>,
     artifact_source: Arc<dyn artifact::ArtifactSource>,
@@ -294,7 +294,7 @@ fn build_services(
 }
 
 /// Serve one accepted connection through the router.
-async fn serve_stream<S>(
+pub(crate) async fn serve_stream<S>(
     io: TokioIo<S>,
     services: &Services,
     token: Option<String>,

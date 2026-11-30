@@ -291,11 +291,12 @@ async fn ensure_vector_index(cli: &Arc<Cli>, config: &MnemosConfig) -> bool {
 /// `/health`, `/telemetry*`) forever, and runs background consolidation when
 /// `MNEMOS_CONSOLIDATE_INTERVAL_SECS > 0`.
 pub(crate) async fn serve_forever(config: &MnemosConfig) -> i32 {
-    // Bind the port FIRST. Opening the embedded DB invalidates any older
-    // handle on the same path ("newer DB client"), so a second `serve` that
-    // would fail to bind must fail here — before it can break a live daemon.
-    let listener = match mnemos_mcp_http::bind_listener().await {
-        Ok(listener) => listener,
+    // Bind every listener FIRST. Opening the embedded DB invalidates any
+    // older handle on the same path ("newer DB client"), so a second `serve`
+    // that would fail to bind must fail here — before it can break a live
+    // daemon. A config with no listeners is refused here too.
+    let listeners = match crate::serve_loop::bind_listeners(config).await {
+        Ok(listeners) => listeners,
         Err(error) => {
             eprintln!("engram: error: {error}");
             return 1;
@@ -356,16 +357,9 @@ pub(crate) async fn serve_forever(config: &MnemosConfig) -> i32 {
         });
         eprintln!("engram: background consolidate every {interval_secs}s");
     }
-    // Protocol tools need their own provider handles (cheap HTTP clients)
-    // but share the daemon's single storage handle (see above).
-    let protocol = match build_protocol_tools(&cli, config, storage).await {
-        Ok(p) => p,
-        Err(message) => {
-            eprintln!("engram: error: {message}");
-            return 1;
-        }
-    };
-    match mnemos_mcp_http::serve_on(listener, protocol, cli).await {
+    // Protocol tools are built per transport inside `serve_listeners`; all
+    // of them share the single Cli/storage handles opened above.
+    match crate::serve_loop::serve_listeners(listeners, cli, config, storage).await {
         Ok(()) => 0,
         Err(error) => {
             eprintln!("engram: error: serve failed: {error}");
@@ -375,7 +369,7 @@ pub(crate) async fn serve_forever(config: &MnemosConfig) -> i32 {
 }
 
 /// Assemble [`ProtocolTools`] for the daemon's `/mcp` surface.
-async fn build_protocol_tools(
+pub(crate) async fn build_protocol_tools(
     cli: &Arc<Cli>,
     config: &MnemosConfig,
     storage: Storage,

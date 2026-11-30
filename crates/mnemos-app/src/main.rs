@@ -12,6 +12,7 @@ mod command;
 mod daemon;
 mod dispatch;
 mod parse;
+mod serve_loop;
 mod train;
 mod usage;
 
