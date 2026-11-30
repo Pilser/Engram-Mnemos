@@ -194,7 +194,11 @@ pub(crate) async fn execute_cli_value(
                     "embedding": {"ok": true, "note": "daemon: live ping via provider"},
                     "llm": {"ok": true, "note": "daemon: live ping via provider"},
                     "decisions": mnemos_core::decisions_status_from_config(&config),
-                    "artifacts": mnemos_core::artifacts_status(&config),
+                    "artifacts": mnemos_core::artifacts_status(
+                        &config,
+                        gauge("artifacts.count"),
+                        gauge("artifacts.bytes"),
+                    ),
                     "transport": mnemos_core::transport_status_from_config(&config),
                 }))
             }
@@ -385,4 +389,13 @@ async fn dispatch_cli_rpc(cli: &Arc<Cli>, body: &[u8]) -> hyper::Response<HttpBo
             json_response(serde_json::json!({"ok": false, "error": error}))
         }
     }
+}
+
+/// One telemetry gauge as a whole number (0 when unset).
+fn gauge(name: &str) -> u64 {
+    mnemos_telemetry::snapshot()
+        .get("gauges")
+        .and_then(|g| g.get(name))
+        .and_then(serde_json::Value::as_f64)
+        .unwrap_or(0.0) as u64
 }

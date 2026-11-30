@@ -156,13 +156,13 @@ mod tests {
     #[tokio::test]
     async fn one_gateway_call_decides_every_pair() {
         let provider = Arc::new(MockProvider::new("mock"));
-        provider.script(vec![vec![
+        provider.script(vec![
             predicate_answer("contradicts_candidate_0", 0.9),
             predicate_answer("contradicts_0", 0.8),
             // Second pair fails the cheap candidate predicate.
             predicate_answer("contradicts_candidate_1", 0.2),
             predicate_answer("contradicts_1", 0.9),
-        ]]);
+        ]);
         let config = DecisionsConfig {
             cache_path: String::new(),
             ..DecisionsConfig::default()

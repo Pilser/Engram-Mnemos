@@ -132,12 +132,6 @@ impl ConsolidationPipeline {
                         }
                     }
                     None => {
-                        mnemos_telemetry::global().record(
-                            "mnemos-consolidation",
-                            "memory_keep.degraded",
-                            false,
-                            "gateway unavailable; applying deterministic policy to ambiguous rows",
-                        );
                         // Degraded == today's behaviour: replay the fixed
                         // thresholds for the rows the decision could not see.
                         for (engram_index, _) in &ambiguous {

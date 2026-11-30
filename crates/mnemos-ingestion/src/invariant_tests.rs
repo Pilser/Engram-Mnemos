@@ -6,7 +6,7 @@ use helix_db::dsl::prelude::*;
 use mnemos_core::{ExtractedConcept, Result, DOMAIN_UNSORTED};
 use mnemos_ml_trait::{ConceptExtractor, EmotionalTagger, ImportanceScorer};
 use mnemos_storage::Storage;
-use mnemos_testkit::{test_store, FixedEmbedder, TEST_EMBEDDING_DIM};
+use mnemos_testkit::{exclusive_store, FixedEmbedder, TEST_EMBEDDING_DIM};
 use serde_json::Value;
 
 struct FixedTagger;
@@ -58,7 +58,11 @@ fn rows<'a>(response: &'a Value, key: &str) -> &'a [Value] {
 /// C2 — one `Concept` per `(domain, name)`, with independent source counts.
 #[tokio::test]
 async fn c2_same_concept_name_in_two_domains_creates_two_nodes() {
-    let storage = test_store().await;
+    // Exclusive for the whole test: the engine's index registration is
+    // process-global, and each #[tokio::test] has its own runtime, so a store
+    // cannot be shared across tests. Bind the guard for the test's duration.
+    let exclusive = exclusive_store().await;
+    let storage = exclusive.storage.clone();
     let ingestion = pipeline(storage.clone());
     let first = ingestion
         .ingest_with_domain("python is a language", mnemos_core::EngramType::Semantic, Some("a".into()))
@@ -132,7 +136,11 @@ async fn episode_raw(storage: &Storage, id: u64) -> String {
 /// this pins the non-destructive half without asserting a stub.
 #[tokio::test]
 async fn c8_dedupe_is_non_destructive() {
-    let storage = test_store().await;
+    // Exclusive for the whole test: the engine's index registration is
+    // process-global, and each #[tokio::test] has its own runtime, so a store
+    // cannot be shared across tests. Bind the guard for the test's duration.
+    let exclusive = exclusive_store().await;
+    let storage = exclusive.storage.clone();
     let ingestion = pipeline(storage.clone());
     let text = "dedupe must not overwrite raw text";
     let first = ingestion

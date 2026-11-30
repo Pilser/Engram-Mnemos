@@ -4,7 +4,7 @@ use crate::{resolve_byte_path, ArtifactDownloads, ArtifactRegistry, Cas, Registe
 use helix_db::dsl::prelude::*;
 use mnemos_core::{ArtifactsConfig, MnemosError};
 use mnemos_storage::Storage;
-use mnemos_testkit::{temp_dir, test_store, FixedEmbedder, TEST_EMBEDDING_DIM};
+use mnemos_testkit::{temp_dir, exclusive_store, FixedEmbedder, TEST_EMBEDDING_DIM};
 use serde_json::Value;
 
 /// 32 bytes that must never appear in a graph property.
@@ -55,7 +55,11 @@ fn registry(storage: Storage, cas: Cas, cfg: ArtifactsConfig) -> ArtifactRegistr
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn c4_no_file_bytes_in_any_node_property() {
     let dir = temp_dir("c4");
-    let storage = test_store().await;
+    // Exclusive for the whole test: the engine's index registration is
+    // process-global, and each #[tokio::test] has its own runtime, so a store
+    // cannot be shared across tests. Bind the guard for the test's duration.
+    let exclusive = exclusive_store().await;
+    let storage = exclusive.storage.clone();
     let cas = Cas::new(dir.path());
     let cfg = config(dir.path());
     let registry = registry(storage.clone(), cas.clone(), cfg.clone());
@@ -115,7 +119,11 @@ async fn c4_no_file_bytes_in_any_node_property() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn c5_bytes_before_node_and_missing_bytes() {
     let dir = temp_dir("c5");
-    let storage = test_store().await;
+    // Exclusive for the whole test: the engine's index registration is
+    // process-global, and each #[tokio::test] has its own runtime, so a store
+    // cannot be shared across tests. Bind the guard for the test's duration.
+    let exclusive = exclusive_store().await;
+    let storage = exclusive.storage.clone();
     let cas = Cas::new(dir.path());
     let cfg = config(dir.path());
     let registry = registry(storage.clone(), cas.clone(), cfg.clone());

@@ -11,6 +11,15 @@ use serde_json::Value;
 
 use crate::boot::{build_chat_provider, build_embedding_provider, index_status};
 
+/// One telemetry gauge as a whole number (0 when unset).
+fn gauge(name: &str) -> u64 {
+    mnemos_telemetry::snapshot()
+        .get("gauges")
+        .and_then(|g| g.get(name))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0) as u64
+}
+
 pub(crate) async fn dispatch_status(cli: &Cli, config: &MnemosConfig) -> i32 {
     // Storage stats
     let storage_json = match cli.stats().await {
@@ -78,7 +87,7 @@ pub(crate) fn status_value(
         "learning": learning_status(),
         "decisions": decisions,
         "indexes": index_status(config),
-        "artifacts": mnemos_core::artifacts_status(config),
+        "artifacts": mnemos_core::artifacts_status(config, gauge("artifacts.count"), gauge("artifacts.bytes")),
         "transport": crate::serve_loop::transport_status(config),
         "degraded": degraded,
     })

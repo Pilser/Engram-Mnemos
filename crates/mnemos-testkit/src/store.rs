@@ -55,10 +55,22 @@ pub async fn test_store() -> Storage {
 ///
 /// Panics on engine/index failure or when `dim` is zero.
 ///
-/// Prefer [`test_store_guarded`] in tests that recall afterwards: see the note
-/// there about the engine's process-wide index registry.
+/// Prefer [`shared_store`] in tests that recall afterwards: the embedded
+/// in-memory engine registers indexes process-globally, so per-test stores
+/// fight over the same registration.
 pub async fn test_store_with_dim(dim: usize) -> Storage {
     isolate_env();
+    // Every store creation takes the engine lock for its duration. The
+    // embedded in-memory engine does not isolate indexes per database name, so
+    // an unguarded `ensure_indexes` can replace the index of a store another
+    // test is mid-recall on. `shared_store` avoids the problem entirely by
+    // creating one store for the whole test binary.
+    let _setup = engine_lock().lock().await;
+    build_store(dim).await
+}
+
+/// Open a store and create every index. The caller must hold [`engine_lock`].
+async fn build_store(dim: usize) -> Storage {
     let config = memory_config();
     let storage = Storage::from_config(&config.storage)
         .await
@@ -70,15 +82,23 @@ pub async fn test_store_with_dim(dim: usize) -> Storage {
     storage
 }
 
-/// A store plus the process-wide engine lock, held until the guard drops.
+/// The process-wide engine lock every store creation shares.
 ///
-/// The embedded in-memory engine registers vector/text indexes in process
-/// memory rather than per database name, so a test that creates its index and
-/// then yields (awaits) can find it replaced by another test's
-/// `ensure_indexes`. Holding this guard for the duration of the test is the
-/// only reliable isolation on this engine build. It serialises tests inside
-/// one crate — acceptable for the invariant suite, which is small.
-pub struct GuardedStore {
+/// `Arc::new` is not const, so it lives in a `LazyLock`; `lock_owned` needs an
+/// owned handle, which is why this returns a clone of the `Arc`.
+fn engine_lock() -> &'static std::sync::Arc<tokio::sync::Mutex<()>> {
+    static ENGINE: std::sync::LazyLock<std::sync::Arc<tokio::sync::Mutex<()>>> =
+        std::sync::LazyLock::new(|| std::sync::Arc::new(tokio::sync::Mutex::new(())));
+    &ENGINE
+}
+
+/// A store plus a lock held for the test's whole body.
+///
+/// The engine's index registration is process-global and every
+/// `#[tokio::test]` has its own runtime, so the only safe arrangement is:
+/// one store per test, with every other test excluded from creating a store
+/// while this one runs. Bind the value for the test's duration.
+pub struct ExclusiveStore {
     /// The store, private to this test.
     pub storage: Storage,
     _guard: tokio::sync::OwnedMutexGuard<()>,
@@ -86,18 +106,14 @@ pub struct GuardedStore {
 
 /// Take the engine lock and build a store while holding it.
 ///
-/// The guard lives as long as the returned value, so bind it:
-/// `let store = test_store_guarded().await;` then `store.storage`.
-///
 /// # Panics
 ///
 /// As [`test_store`].
-pub async fn test_store_guarded() -> GuardedStore {
-    // `Arc::new` is not const, so the mutex is created once via LazyLock and
-    // leaked: the guard must outlive the call, which `lock_owned` requires.
-    static ENGINE: std::sync::LazyLock<std::sync::Arc<tokio::sync::Mutex<()>>> =
-        std::sync::LazyLock::new(|| std::sync::Arc::new(tokio::sync::Mutex::new(())));
-    let guard = std::sync::Arc::clone(&ENGINE).lock_owned().await;
-    let storage = test_store_with_dim(TEST_EMBEDDING_DIM).await;
-    GuardedStore { storage, _guard: guard }
+pub async fn exclusive_store() -> ExclusiveStore {
+    let guard = std::sync::Arc::clone(engine_lock()).lock_owned().await;
+    let storage = build_store(TEST_EMBEDDING_DIM).await;
+    ExclusiveStore {
+        storage,
+        _guard: guard,
+    }
 }

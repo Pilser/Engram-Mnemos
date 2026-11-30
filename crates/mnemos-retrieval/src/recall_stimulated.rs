@@ -3,15 +3,21 @@
 //! Split out of `recall.rs` so each file stays under the 500-line limit and
 //! the decision-rerank change has room to land without another split.
 
-use crate::pipeline::RetrievalPipeline;
-use crate::scope::{domain_reward_allowed, in_scope, RecallScope};
+use crate::alignment::identity_alignment_for;
+use crate::pipeline::{RecallLedger, RetrievalPipeline};
+use crate::queries::get_engram_full;
+use crate::scope::{
+    domain_reward_allowed, in_scope, recall_domain_for, RecallScope,
+};
+use crate::score::{compute_resonance_with_alignment, reward_context_gate, reward_decay};
 use crate::sequence::normalize_order_row;
-use crate::score::{reward_context_gate, reward_decay};
 use crate::thresholds::apply_relevance_floor;
-use mnemos_core::{EngramId, ResonanceResult, Result};
+use mnemos_core::{EngramCandidate, EngramId, ResonanceResult, Result};
 use mnemos_edge_weights::{
     IDX_CONTRADICTS, IDX_RECALLS, IDX_REINFORCES, IDX_TEMPORAL_SEQ,
 };
+use mnemos_stimulation::StimulationEngine;
+use std::collections::HashMap;
 
 impl RetrievalPipeline {
     /// Recall with spreading activation (Stimulation Layer wave loop).

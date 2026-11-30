@@ -395,8 +395,17 @@ pub(crate) async fn build_cli(config: &MnemosConfig, storage: Storage) -> Result
     // cheap HTTP clients, so one is built per model.
     // Detector and splitter also get their own providers (auto-wired, not opt-in).
     let detector_for_ingestion = ContradictionDetector::new(build_chat_provider(&config.llm)?);
-    let splitter_for_cli = MitosisSplitter::new(build_chat_provider(&config.llm)?);
-    let detector_for_cli = ContradictionDetector::new(build_chat_provider(&config.llm)?);
+    let mut splitter_for_cli = MitosisSplitter::new(build_chat_provider(&config.llm)?);
+    let mut detector_for_cli = ContradictionDetector::new(build_chat_provider(&config.llm)?);
+
+    // One gateway handle, shared by every pipeline that asks a decision. Built
+    // once: each pipeline holding its own would mean separate cache and
+    // circuit-breaker state for the same provider.
+    let gateway = crate::gateway::build_gateway(&config.decisions);
+    if let Some(gateway) = gateway.as_ref() {
+        splitter_for_cli = splitter_for_cli.with_gateway(Arc::clone(gateway));
+        detector_for_cli = detector_for_cli.with_gateway(Arc::clone(gateway));
+    }
 
     let mut ingestion = IngestionPipeline::new(
         Box::new(LlmEmotionalTagger::new(build_chat_provider(&config.llm)?)),
@@ -410,10 +419,10 @@ pub(crate) async fn build_cli(config: &MnemosConfig, storage: Storage) -> Result
     .with_contradiction_detector(detector_for_ingestion);
     // One batched decision call replaces the three prompt-and-parse loops when
     // a provider is configured. `None` keeps the legacy path, byte-identical.
-    if let Some(gateway) = crate::gateway::build_gateway(&config.decisions) {
-        ingestion = ingestion.with_gateway(gateway);
+    if let Some(gateway) = gateway.as_ref() {
+        ingestion = ingestion.with_gateway(Arc::clone(gateway));
     }
-    let retrieval = RetrievalPipeline::new(
+    let mut retrieval = RetrievalPipeline::new(
         storage.clone(),
         StimulationEngine::new(config.stimulation.clone(), EdgeWeights::defaults()),
         EdgeWeights::defaults(),
@@ -422,8 +431,14 @@ pub(crate) async fn build_cli(config: &MnemosConfig, storage: Storage) -> Result
         // the weights download only once).
         build_embedding_provider(&config.llm)?,
     );
-    let consolidation =
+    if let Some(gateway) = gateway.as_ref() {
+        retrieval = retrieval.with_gateway(Arc::clone(gateway));
+    }
+    let mut consolidation =
         ConsolidationPipeline::new(storage.clone(), config.consolidation.clone());
+    if let Some(gateway) = gateway.as_ref() {
+        consolidation = consolidation.with_gateway(Arc::clone(gateway));
+    }
     Ok(Arc::new(
         Cli::new(ingestion, retrieval, consolidation, storage)
             // Honour MNEMOS_ARTIFACTS_DIR so forget --delete-bytes removes the

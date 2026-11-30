@@ -62,28 +62,23 @@ pub fn decisions_status_from_config(config: &MnemosConfig) -> Value {
     })
 }
 
-/// The `artifacts` block, from config plus telemetry gauges.
+/// The `artifacts` block.
 ///
-/// Never scans the CAS tree: a reconcile pass is responsible for the totals.
+/// Callers pass the counts: `mnemos-core` cannot depend on `mnemos-telemetry`
+/// (that would invert the layering), and a status call must never walk the CAS
+/// tree. A reconcile pass owns the totals.
 #[must_use]
-pub fn artifacts_status(config: &MnemosConfig) -> Value {
+pub fn artifacts_status(config: &MnemosConfig, count: u64, bytes: u64) -> Value {
     let dir = config
         .artifacts
         .effective_dir(&config.storage)
         .to_string_lossy()
         .to_string();
-    let snap = mnemos_telemetry::snapshot();
-    let gauge = |name: &str| -> u64 {
-        snap.get("gauges")
-            .and_then(|g| g.get(name))
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0) as u64
-    };
     json!({
         "enabled": config.artifacts.enabled,
         "dir": dir,
-        "count": gauge("artifacts.count"),
-        "bytes": gauge("artifacts.bytes"),
+        "count": count,
+        "bytes": bytes,
         "note": "counter-based estimate; a periodic reconcile pass fills it, status never walks the artifact tree",
     })
 }

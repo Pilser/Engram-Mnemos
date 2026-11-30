@@ -133,7 +133,7 @@ mod tests {
     #[tokio::test]
     async fn split_decision_accepts_two_clusters() {
         let provider = Arc::new(MockProvider::new("mock"));
-        provider.script(vec![vec![Answer {
+        provider.script(vec![Answer {
             name: "concept_split".to_string(),
             value: AnswerValue::Choice {
                 choice: "split".to_string(),
@@ -141,7 +141,7 @@ mod tests {
                 probabilities: BTreeMap::new(),
             },
             model_version: "mock".to_string(),
-        }]]);
+        }]);
         let config = DecisionsConfig {
             cache_path: String::new(),
             ..DecisionsConfig::default()

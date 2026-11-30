@@ -254,9 +254,10 @@ mod tests {
     #[tokio::test]
     async fn twenty_candidate_recall_makes_exactly_one_gateway_call() {
         let provider = Arc::new(MockProvider::new("mock"));
-        let mut answers: Vec<Answer> = (0..20).map(|i| predicate(&format!("relevant_{i}"), 0.9)).collect();
+        let mut answers: Vec<Answer> =
+            (0..20).map(|i| predicate(&format!("relevant_{i}"), 0.9)).collect();
         answers.push(predicate("answerable", 0.9));
-        provider.script(vec![answers]);
+        provider.script(answers);
         let config = DecisionsConfig {
             cache_path: String::new(),
             ..DecisionsConfig::default()
@@ -275,7 +276,10 @@ mod tests {
     fn degraded_path_is_crr_identical() {
         let mut results = vec![result(7, 0.95), result(3, 0.80), result(11, 0.70)];
         let before: Vec<u64> = results.iter().map(|r| r.engram_id).collect();
-        apply(&mut results, &RecallDecision::degraded(results.len()));
+        // Compute the length first: `degraded(&mut results)` would borrow both
+        // mutably and immutably in one expression.
+        let len = results.len();
+        apply(&mut results, &RecallDecision::degraded(len));
         let after: Vec<u64> = results.iter().map(|r| r.engram_id).collect();
         assert_eq!(after, before);
         assert_eq!(results[0].resonance_score, 0.95);

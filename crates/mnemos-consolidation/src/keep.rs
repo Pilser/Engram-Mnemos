@@ -139,7 +139,7 @@ mod tests {
     #[tokio::test]
     async fn one_gateway_call_for_the_whole_batch() {
         let provider = Arc::new(MockProvider::new("mock"));
-        provider.script(vec![vec![
+        provider.script(vec![
             Answer {
                 name: "memory_keep_0".to_string(),
                 value: AnswerValue::Predicate { probability: 0.2 },
@@ -150,7 +150,7 @@ mod tests {
                 value: AnswerValue::Predicate { probability: 0.9 },
                 model_version: "mock".to_string(),
             },
-        ]]);
+        ]);
         let decisions_config = DecisionsConfig {
             cache_path: String::new(),
             ..DecisionsConfig::default()
