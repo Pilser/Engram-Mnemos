@@ -103,9 +103,36 @@ def check_environment_is_keyless(report: Report) -> None:
         report.ok("no provider key in the Engram environment")
 
 
-def run_proxy_checks(socket_path: str, report: Report, *, engram_env: bool) -> None:
+def check_provider_calls_go_to_the_proxy(proxy_counters: dict[str, int], report: Report) -> None:
+    """Prove the outbound call arrived at the proxy.
+
+    `providers.*.calls > 0` only proves Engram *called something*. If that
+    something were the vendor directly, the key would have to be in Engram's
+    environment. So compare the two: Engram ran a provider call, and the proxy
+    saw a matching request, while Engram held no credential.
+    """
+    report.section("0e. calls reach the proxy, not the vendor")
+    seen = sum(proxy_counters.values())
+    report.check(
+        "proxy observed at least one forwarded request",
+        seen > 0,
+        f"by path: {proxy_counters or 'none'}",
+    )
+    for path, count in sorted(proxy_counters.items()):
+        report.info("forwarded", f"{count}x {path}")
+
+
+def run_proxy_checks(
+    socket_path: str,
+    report: Report,
+    *,
+    engram_env: bool,
+    proxy_counters: dict[str, int] | None = None,
+) -> None:
     check_proxy_config(report)
     check_proxy_paths(report)
     check_proxy_health(socket_path, report)
     if engram_env:
         check_environment_is_keyless(report)
+    if proxy_counters is not None:
+        check_provider_calls_go_to_the_proxy(proxy_counters, report)

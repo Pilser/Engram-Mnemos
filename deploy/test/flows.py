@@ -61,8 +61,14 @@ def check_ingest(client: EngramClient, report: Report, marker: str) -> int | Non
 
 def check_recall(client: EngramClient, report: Report) -> int | None:
     report.section("5. recall (embedding + CRR + wave loop)")
+    # Scope matters: ingest with no explicit domain stores the memory in
+    # `unsorted`, and a recall with no --domain admits only `shared`. Asking
+    # without the scope is why a memory written seconds earlier looks absent.
     status, body = client.cli(
-        command="recall", query="at what temperature does water boil", limit=5
+        command="recall",
+        query="at what temperature does water boil",
+        limit=5,
+        domain="unsorted",
     )
     if not report.response("recall", status, body):
         return None

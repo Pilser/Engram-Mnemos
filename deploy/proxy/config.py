@@ -34,6 +34,16 @@ class Upstream:
     # Engram posts to `{base_url}/chat/completions`, so the prefix is derived,
     # not hardcoded: a base of `https://api.x.ai/v1` must yield `/v1/...`.
     extra_headers: dict[str, str] = field(default_factory=dict)
+    # `True` when `base_url` names the *endpoint itself* rather than an API
+    # root that request paths continue under.
+    #
+    # Decisions are this shape: a deployment sets
+    # `MNEMOS_DECISION_BASE_URL=https://api.inceptionlabs.ai/v1/decisions`,
+    # Engram posts `/v1/systemone` (relative to its own base), and appending
+    # that would give `/v1/decisions/v1/systemone` -- which 404s, and looks
+    # exactly like a provider outage. Chat and embeddings are prefix-shaped:
+    # `https://api.openai.com/v1` + `/chat/completions`.
+    is_endpoint: bool = False
 
     @property
     def path_prefix(self) -> str:
@@ -47,12 +57,14 @@ class Upstream:
     def resolve(self, path: str) -> str | None:
         """Upstream URL for a request path, or None when this upstream does not own it.
 
-        Engram's providers post *bare suffixes* (`/chat/completions`,
-        `/embeddings`) and each strips the configured base first, so a request
-        path normally has no base prefix at all. It is accepted either way:
-        a caller that keeps the prefix (`/v1/chat/completions`) resolves to the
-        same upstream URL, because the prefix is the base's own path.
+        Endpoint-shaped upstreams ignore the path entirely: there is only one
+        URL and every decision goes to it. Prefix-shaped ones join the base and
+        the path, dropping the base's own prefix if the caller kept it (Engram
+        posts bare suffixes, but a caller keeping `/v1/...` must resolve to the
+        same place).
         """
+        if self.is_endpoint:
+            return self.base_url.rstrip("/")
         prefix = self.path_prefix
         suffix = path
         if prefix and path.startswith(prefix + "/"):
@@ -149,6 +161,9 @@ def load(env: dict[str, str] | None = None) -> ProxyConfig:
             base_url=decision_base,
             api_key=get("MNEMOS_DECISION_API_KEY"),
             model=get("MNEMOS_DECISION_MODEL"),
+            # The deployment names its endpoint; Engram's request path is
+            # relative to it, so forwarding it would double the path.
+            is_endpoint=True,
         )
 
     return ProxyConfig(
