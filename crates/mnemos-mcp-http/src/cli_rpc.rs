@@ -158,6 +158,12 @@ pub(crate) async fn execute_cli_value(
                 ));
             }
             let limit = get_u64(req, "limit").unwrap_or(5) as usize;
+            if limit == 0 {
+                // A bounds answer, not an engine message: the storage layer
+                // returned "non-positive value 0", which is an implementation
+                // detail that will change.
+                return Ok(serde_json::json!({"results": [], "recall_id": serde_json::Value::Null}));
+            }
             // Scope must reach the pipeline. Calling `recall` here would use
             // `RecallScope::default()`, which admits only `shared` -- and an
             // ingest with no explicit domain stores the memory in `unsorted`,
@@ -165,8 +171,11 @@ pub(crate) async fn execute_cli_value(
             // scoring. Accepts `domain` (string or CSV) and `cross_domain`.
             let domains = string_list(req, "domain");
             let cross_domain = get_bool(req, "cross_domain").unwrap_or(false);
-            let results = cli
-                .recall_with_domains(query, limit, domains, cross_domain)
+            // One locked call: the id belongs to *this* recall. Fetching it
+            // separately raced, so two concurrent clients were handed the same
+            // id and one client's negative reward buried the other's memory.
+            let (results, recall_id) = cli
+                .recall_with_domains_and_id(query, limit, domains, cross_domain)
                 .await
                 .map_err(|e| (500, e.to_string()))?;
             if results.is_empty() {
@@ -176,12 +185,20 @@ pub(crate) async fn execute_cli_value(
                     "message": "I don't know",
                 }));
             }
-            let recall_id = cli.last_recall_id().await;
             Ok(serde_json::json!({"results": results, "recall_id": recall_id}))
         }
         "reward" => {
             let score = get_f64(req, "score")
                 .ok_or_else(|| (400, "reward needs a score: engram reward <score> [attributions csv]".to_string()))?;
+            if !score.is_finite() || !(-1.0..=1.0).contains(&score) {
+                // `/help` documents -1.0..1.0. NaN and infinities used to be
+                // accepted as `applied: true`: a NaN writes NaN into the EMA
+                // and the swallowed write means the caller cannot notice.
+                return Err((
+                    400,
+                    format!("reward score must be finite and within -1.0..=1.0, got {score}"),
+                ));
+            }
             let res = match get_u64(req, "recall_id") {
                 Some(id) => cli.reward_with_id(id, score).await,
                 None => {
@@ -190,7 +207,12 @@ pub(crate) async fn execute_cli_value(
                 }
             };
             res.map(|()| serde_json::json!({"applied": true}))
-                .map_err(|e| (500, e.to_string()))
+                // An unknown recall_id is a caller error, not a server fault:
+                // reporting 500 invites a retry of something permanent.
+                .map_err(|e| match e {
+                    mnemos_core::MnemosError::NotFound(message) => (404, message),
+                    other => (500, other.to_string()),
+                })
         }
         "consolidate" => {
             let aggressive = get_bool(req, "aggressive").unwrap_or(false);

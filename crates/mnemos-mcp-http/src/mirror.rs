@@ -156,6 +156,18 @@ pub(crate) async fn handle_mirror(
         Ok(data) => mirror_response(200, serde_json::json!({"ok": true, "data": data})),
         Err((status, error)) => {
             mnemos_telemetry::global().record("mnemos-mcp-http", "mirror", false, &error);
+            // Caller errors were reported as 500, so an agent that retries 5xx
+            // retried a permanent 404 forever. The executor cannot tell the
+            // difference, but the message can: these prefixes are set by
+            // `MnemosError`'s Display impl, not invented here.
+            let status = match status {
+                500 if error.starts_with("not found: ") => 404,
+                // The request named something that does not exist or is not
+                // valid -- not a server fault.
+                500 if error.starts_with("config: ") || error.starts_with("internal: ") => 400,
+                500 if error.starts_with("storage: ") && error.contains("non-positive value") => 400,
+                other => other,
+            };
             mirror_response(status, serde_json::json!({"ok": false, "error": error}))
         }
     }

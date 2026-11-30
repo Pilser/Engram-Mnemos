@@ -215,6 +215,42 @@ impl Cli {
         }
     }
 
+    /// Recall and return the ledger id **from the same locked call**.
+    ///
+    /// Two separate calls (`recall`, then `last_recall_id`) race: another
+    /// client's recall can land in between, and under concurrency two clients
+    /// were handed the same `recall_id`, so one client's negative reward buried
+    /// the other's memory. Holding the lock for both closes the window.
+    ///
+    /// The id is `None` when the ledger is disabled or the recall surfaced
+    /// nothing to reward.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MnemosError`] on recall failure.
+    pub async fn recall_with_domains_and_id(
+        &self,
+        query: &str,
+        limit: usize,
+        domains: Vec<String>,
+        cross_domain: bool,
+    ) -> Result<(Vec<ResonanceResult>, Option<u64>)> {
+        let scope = RecallScope {
+            domains,
+            cross_domain,
+            include_shared: true,
+        };
+        let mut retrieval = self.retrieval.lock().await;
+        let results = if Self::wave_enabled() {
+            retrieval.recall_stimulated_scoped(query, limit, &scope).await?
+        } else {
+            retrieval.recall_scoped(query, limit, &scope).await?
+        };
+        // Read the id while still holding the lock.
+        let recall_id = retrieval.last_recall_id();
+        Ok((results, recall_id))
+    }
+
     /// Convenience for the CLI `--domain d1,d2 [--cross-domain]` flags.
     ///
     /// # Errors

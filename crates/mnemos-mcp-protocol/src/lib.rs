@@ -339,8 +339,12 @@ impl ProtocolTools {
         match &out {
             Ok(memories) => {
                 record_tool("recall", true, "", ms);
-                // Ledger is on by default — fetch the recall_id just recorded for parallel-safe reward.
-                // Exposed as a top-level field so every transport (stdio + :4545/mcp) passes it identically.
+                // Ledger is on by default. The id is read under the same lock
+                // as the recall: fetching it separately let another client's
+                // recall land in between, so two clients got the same
+                // `recall_id` and one reward hit the other's memory.
+                // Exposed as a top-level field so every transport (stdio +
+                // :4545/mcp) passes it identically.
                 let recall_id = self.cli.last_recall_id().await;
                 serde_json::to_string(&serde_json::json!({
                     "query": params.query,

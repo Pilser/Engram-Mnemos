@@ -1,7 +1,7 @@
 use crate::pipeline::RetrievalPipeline;
 use crate::queries::{get_engram_reward, set_engram_reward};
 use crate::score::reward_decay;
-use mnemos_core::{EngramId, Result};
+use mnemos_core::{EngramId, MnemosError, Result};
 
 impl RetrievalPipeline {
     /// Apply a scalar `reward` to edge weights via Adam.
@@ -102,16 +102,25 @@ impl RetrievalPipeline {
     /// Falls back to `reward([], score)` when the id is missing (telemetry records the miss).
     pub async fn reward_with_id(&mut self, recall_id: u64, score: f64) -> Result<()> {
         if !Self::ledger_enabled() {
-            return self.reward(&[], score).await;
+            return Err(MnemosError::NotFound(
+                "this process has no recall ledger; reward with attributions instead".to_string(),
+            ));
         }
         let Some(entry) = self.ledger.remove(&recall_id) else {
+            // This used to fall through to `reward(&[], score)`, which applies
+            // to whatever `last_engram_ids` happens to hold -- so a stale or
+            // mistyped id silently rewarded an unrelated, more recent recall.
+            // An unknown id is a caller error: say so.
             mnemos_telemetry::global().record(
                 "mnemos-retrieval",
                 "reward.ledger_miss",
                 false,
                 &format!("recall_id={recall_id} not found (expired or already rewarded)"),
             );
-            return self.reward(&[], score).await;
+            return Err(MnemosError::NotFound(format!(
+                "recall_id {recall_id} is not in this process's ledger: it expired, was already \
+                 rewarded, or belongs to another caller. Recall again to get a fresh id."
+            )));
         };
         self.edge_weights.adam_update(&entry.attributions, score);
         self.last_attributions.clone_from(&entry.attributions);
