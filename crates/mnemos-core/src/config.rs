@@ -470,13 +470,22 @@ impl Default for DecisionsConfig {
 }
 
 impl DecisionsConfig {
-    /// Load decision settings from env; a missing base URL leaves decisions disabled.
+    /// Load decision settings from env.
+    ///
+    /// A registry file (`MNEMOS_DECISION_CONFIG`) opts decisions in on its own,
+    /// because the base URL and model live inside it rather than in env. An
+    /// explicit `MNEMOS_DECISION_ENABLED=0` still wins: "off" must mean off,
+    /// or a deployment cannot disable decisions without deleting the file.
     #[must_use]
     pub fn from_env() -> Self {
         let base_url = std::env::var("MNEMOS_DECISION_BASE_URL").unwrap_or_default();
-        let enabled = parse_bool_env("MNEMOS_DECISION_ENABLED", !base_url.is_empty());
+        let config_path = std::env::var("MNEMOS_DECISION_CONFIG").unwrap_or_default();
+        let enabled = parse_bool_env(
+            "MNEMOS_DECISION_ENABLED",
+            !base_url.is_empty() || !config_path.trim().is_empty(),
+        );
         Self {
-            config_path: std::env::var("MNEMOS_DECISION_CONFIG").unwrap_or_default(),
+            config_path,
             base_url,
             model: std::env::var("MNEMOS_DECISION_MODEL").unwrap_or_default(),
             api_key: std::env::var("MNEMOS_DECISION_API_KEY").unwrap_or_default(),

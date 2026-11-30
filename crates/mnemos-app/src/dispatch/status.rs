@@ -171,44 +171,11 @@ pub(crate) fn status_value(
     })
 }
 
-/// Per-provider call statistics aggregated from telemetry counters.
-///
-/// Counter keys are `"<crate>::<op>"` (see `Telemetry::record`), not bare op
-/// names -- reading them as `"embed"` silently finds nothing and reports zero
-/// calls forever, which is exactly the kind of green lie this block exists to
-/// prevent.
+/// Per-provider call statistics. Delegated so every surface reports the same
+/// numbers from the same place: this file used to re-derive them from raw
+/// counters and got the `crate::op` key format wrong.
 fn providers_status() -> Value {
-    let (counters, _) = counters_and_events();
-    let stat = |ops: &[&str]| -> (u64, u64, u64) {
-        let mut total = 0;
-        let mut err = 0;
-        let mut latency = 0;
-        for (key, counter) in &counters {
-            if ops.contains(&key.as_str()) {
-                total += counter.total;
-                err += counter.err;
-                latency += counter.latency_sum_ms;
-            }
-        }
-        (total, err, if total == 0 { 0 } else { latency / total })
-    };
-    let (embed_calls, embed_err, embed_ms) =
-        stat(&["mnemos-embedding-openai::embed", "mnemos-embedding-local::embed"]);
-    let (chat_calls, chat_err, chat_ms) =
-        stat(&["mnemos-llm-openai::llm.chat", "mnemos-llm-openai::llm.chat_json"]);
-    let (decide_calls, decide_err, decide_ms) = stat(&["mnemos-decision-gateway::decide"]);
-    let (cache_hits, _, _) = stat(&["mnemos-decision-gateway::cache_hit"]);
-    serde_json::json!({
-        "embedding": {"calls": embed_calls, "errors": embed_err, "avg_latency_ms": embed_ms},
-        "llm": {"calls": chat_calls, "errors": chat_err, "avg_latency_ms": chat_ms},
-        "decisions": {
-            "calls": decide_calls,
-            "errors": decide_err,
-            "avg_latency_ms": decide_ms,
-            "cache_hits": cache_hits,
-        },
-        "note": "cumulative since this daemon started; 0 calls means the provider was never exercised, not that it is broken",
-    })
+    mnemos_telemetry::global().providers_snapshot()
 }
 
 /// Add the new provider fields without overwriting any legacy key.

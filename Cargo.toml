@@ -85,6 +85,7 @@ async-trait = "0.1"
 thiserror = "2"
 chrono = { version = "0.4", features = ["serde"] }
 helix-db = { git = "https://github.com/helixdb/helix-db", branch = "main", features = ["embedded"] }
+toml = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rmcp = { version = "3.2", features = ["transport-io", "transport-streamable-http-server"] }
 fastembed = { version = "6.0", default-features = false, features = ["ort-download-binaries-rustls-tls", "hf-hub-rustls-tls"] }

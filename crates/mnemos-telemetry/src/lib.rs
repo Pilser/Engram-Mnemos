@@ -489,9 +489,52 @@ impl Telemetry {
         )
     }
 
+    /// Per-provider call totals, aggregated from the recorded events.
+    ///
+    /// The op names are a cross-crate contract (`mnemos-embedding-*::embed`,
+    /// `mnemos-llm-openai::llm.chat*`, `mnemos-decision-gateway::decide` and
+    /// `::cache_hit`). Aggregating here means every status surface reports the
+    /// same numbers from the same place, instead of each re-deriving them from
+    /// raw counters -- and the first attempt at that got the key format wrong
+    /// (`crate::op`, not `op`), reporting a permanent healthy zero.
+    #[must_use]
+    pub fn providers_snapshot(&self) -> serde_json::Value {
+        let counters = self.counters_snapshot();
+        let stat = |ops: &[&str]| -> (u64, u64, u64) {
+            let mut total = 0_u64;
+            let mut err = 0_u64;
+            let mut latency = 0_u64;
+            for (key, counter) in &counters {
+                if ops.contains(&key.as_str()) {
+                    total += counter.total;
+                    err += counter.err;
+                    latency += counter.latency_sum_ms;
+                }
+            }
+            (total, err, if total == 0 { 0 } else { latency / total })
+        };
+        let (embed_calls, embed_err, embed_ms) =
+            stat(&["mnemos-embedding-openai::embed", "mnemos-embedding-local::embed"]);
+        let (chat_calls, chat_err, chat_ms) =
+            stat(&["mnemos-llm-openai::llm.chat", "mnemos-llm-openai::llm.chat_json"]);
+        let (decide_calls, decide_err, decide_ms) =
+            stat(&["mnemos-decision-gateway::decide"]);
+        let (cache_hits, _, _) = stat(&["mnemos-decision-gateway::cache_hit"]);
+        serde_json::json!({
+            "embedding": {"calls": embed_calls, "errors": embed_err, "avg_latency_ms": embed_ms},
+            "llm": {"calls": chat_calls, "errors": chat_err, "avg_latency_ms": chat_ms},
+            "decisions": {
+                "calls": decide_calls,
+                "errors": decide_err,
+                "avg_latency_ms": decide_ms,
+                "cache_hits": cache_hits,
+            },
+            "note": "cumulative since this process started; 0 calls means the provider was never exercised, not that it is broken",
+        })
+    }
+
     /// Recent weight snapshots (oldest first).
-    pub fn weights_history_snapshot(&self) -> Vec<WeightSnapshot> {
-        self.inner
+    pub fn weights_history_snapshot(&self) -> Vec<WeightSnapshot> {        self.inner
             .lock()
             .map(|i| i.weights_history.iter().cloned().collect())
             .unwrap_or_default()

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -6,7 +7,8 @@ use std::time::Instant;
 use mnemos_core::DecisionsConfig;
 
 use crate::cache::{cache_key, DecisionCache};
-use crate::{Answer, DecisionProvider, DecisionRequest, GatewayError, Result};
+use crate::routing::RouteTable;
+use crate::{Answer, DecisionProvider, DecisionRequest, GatewayError, Registry, Result};
 
 /// Cheap, non-blocking view of a gateway for `status` (no provider probe).
 #[derive(Debug, Clone)]
@@ -24,9 +26,20 @@ pub struct GatewayStatus {
     pub degraded_kinds: Vec<String>,
 }
 
-/// Validates, checks the cache, calls the provider and stores the answers.
+/// One registry provider, with its configured model and base URL (for status).
+pub(crate) struct GatewayProvider {
+    pub(crate) id: String,
+    pub(crate) model: String,
+    pub(crate) base_url: String,
+    pub(crate) provider: Box<dyn DecisionProvider>,
+}
+
+/// Validates, checks the cache, routes, calls a provider and stores the answers.
 pub struct Gateway {
-    provider: Box<dyn DecisionProvider>,
+    providers: BTreeMap<String, Box<dyn DecisionProvider>>,
+    models: BTreeMap<String, String>,
+    routes: RouteTable,
+    default_provider: String,
     model: String,
     transport: String,
     cache: Option<DecisionCache>,
@@ -37,9 +50,63 @@ pub struct Gateway {
 }
 
 impl Gateway {
-    /// Build with decisions config. An empty `cache_path` disables file caching
-    /// (no accidental writes to an unconfigured location).
+    /// Build with decisions config and one provider (the env-only path).
+    /// An empty `cache_path` disables file caching (no accidental writes to an
+    /// unconfigured location).
     pub fn new(config: &DecisionsConfig, provider: Box<dyn DecisionProvider>) -> Result<Self> {
+        let id = provider.id().to_string();
+        let models = BTreeMap::from([(id.clone(), config.model.clone())]);
+        let providers = BTreeMap::from([(id.clone(), provider)]);
+        let routes = RouteTable::new(id.clone(), BTreeMap::new());
+        Self::with_providers(config, providers, models, routes, id)
+    }
+
+    /// Build from a validated provider registry. Each provider owns its own
+    /// transport, retry and circuit state; only routing is shared here.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GatewayError::Config`] if a provider cannot be built.
+    pub fn from_registry(config: &DecisionsConfig, registry: &Registry) -> Result<Self> {
+        let merged = registry.decisions_config(config);
+        let entries = registry.build_providers(&merged)?;
+        let default_provider = registry.default_provider().to_string();
+        let default = entries
+            .iter()
+            .find(|entry| entry.id == default_provider)
+            .ok_or_else(|| {
+                GatewayError::Config(format!(
+                    "gateway.default_provider '{default_provider}' has no [[provider]] with that id"
+                ))
+            })?;
+        let default_base = default.base_url.clone();
+        let default_model = default.model.clone();
+        let mut models = BTreeMap::new();
+        let mut providers = BTreeMap::new();
+        for entry in entries {
+            models.insert(entry.id.clone(), entry.model);
+            providers.insert(entry.id, entry.provider);
+        }
+        let mut gateway_config = merged;
+        gateway_config.base_url = default_base;
+        gateway_config.model = default_model;
+        let routes = RouteTable::new(default_provider.clone(), registry.routes().clone());
+        Self::with_providers(
+            &gateway_config,
+            providers,
+            models,
+            routes,
+            default_provider,
+        )
+    }
+
+    pub(crate) fn with_providers(
+        config: &DecisionsConfig,
+        providers: BTreeMap<String, Box<dyn DecisionProvider>>,
+        models: BTreeMap<String, String>,
+        routes: RouteTable,
+        default_provider: String,
+    ) -> Result<Self> {
         let cache = if config.cache_path.trim().is_empty() {
             None
         } else {
@@ -50,7 +117,10 @@ impl Gateway {
             ))
         };
         Ok(Self {
-            provider,
+            providers,
+            models,
+            routes,
+            default_provider,
             model: config.model.clone(),
             transport: transport_label(&config.base_url),
             cache,
@@ -70,84 +140,110 @@ impl Gateway {
     pub async fn decide(&self, req: &DecisionRequest) -> Result<Vec<Answer>> {
         req.validate()?;
         let started = Instant::now();
-        let key = self.cache.as_ref().map(|_| {
-            cache_key(req.kind.as_str(), self.provider.id(), &self.model, req)
-        });
-        if let (Some(cache), Some(key)) = (self.cache.as_ref(), key.as_ref()) {
-            if let Some(answers) = cache.get(key, req) {
-                self.hits.fetch_add(1, Ordering::SeqCst);
-                mnemos_telemetry::global().record_with_latency(
-                    "mnemos-decision-gateway",
-                    "cache_hit",
-                    true,
-                    &format!("kind={} provider={}", req.kind, self.provider.id()),
-                    elapsed_ms(started),
-                );
-                mnemos_telemetry::global().incr("decision.cache_hit", 1);
-                return Ok(answers);
-            }
-        }
-        self.misses.fetch_add(1, Ordering::SeqCst);
+        let ids = self.routes.ids(req.kind);
+        let mut counted_miss = false;
+        let mut last_failure: Option<GatewayError> = None;
 
-        let answers = match self.provider.decide(req).await {
-            Ok(answers) => answers,
-            Err(err) => {
-                mnemos_telemetry::global().record_with_latency(
-                    "mnemos-decision-gateway",
-                    "decide",
-                    false,
-                    &format!("kind={} provider={} failure={err}", req.kind, self.provider.id()),
-                    elapsed_ms(started),
-                );
-                // Cached state for `status`: one short line, no raw input.
-                if let Ok(mut guard) = self.last_error.lock() {
-                    *guard = Some(brief_error(&err));
+        for provider_id in ids {
+            let provider = self.providers.get(provider_id).ok_or_else(|| {
+                GatewayError::Config(format!(
+                    "route for kind '{}' names provider '{}' but no [[provider]] with that id exists",
+                    req.kind, provider_id
+                ))
+            })?;
+            let model = self
+                .models
+                .get(provider_id)
+                .map_or(self.model.as_str(), String::as_str);
+            let key = self
+                .cache
+                .as_ref()
+                .map(|_| cache_key(req.kind.as_str(), provider_id, model, req));
+            if let (Some(cache), Some(key)) = (self.cache.as_ref(), key.as_ref()) {
+                if let Some(answers) = cache.get(key, req) {
+                    self.hits.fetch_add(1, Ordering::SeqCst);
+                    mnemos_telemetry::global().record_with_latency(
+                        "mnemos-decision-gateway",
+                        "cache_hit",
+                        true,
+                        &format!("kind={} provider={}", req.kind, provider_id),
+                        elapsed_ms(started),
+                    );
+                    mnemos_telemetry::global().incr("decision.cache_hit", 1);
+                    return Ok(answers);
                 }
-                if let Ok(mut guard) = self.degraded_kinds.lock() {
-                    *guard = vec![req.kind.to_string()];
-                }
-                mnemos_telemetry::global().incr("decision.degraded", 1);
-                return Err(GatewayError::Degraded {
-                    kinds: vec![req.kind],
-                });
             }
-        };
-        if let (Some(cache), Some(key)) = (self.cache.as_ref(), key) {
-            // The cache stores the model that actually answered, not the
-            // request alias used in the key.
-            let answered_by = answers
-                .first()
-                .map_or_else(|| self.model.as_str(), |answer| answer.model_version.as_str());
-            // Best-effort persistence: a cache write failure must not discard
-            // answers the provider already returned.
-            let _ = cache.put(&key, req.kind.as_str(), answered_by, &answers);
+            if !counted_miss {
+                self.misses.fetch_add(1, Ordering::SeqCst);
+                counted_miss = true;
+            }
+
+            match provider.decide(req).await {
+                Ok(answers) => {
+                    if let (Some(cache), Some(key)) = (self.cache.as_ref(), key) {
+                        // The cache stores the model that actually answered, not
+                        // the request alias used in the key.
+                        let answered_by = answers
+                            .first()
+                            .map_or(model, |answer| answer.model_version.as_str());
+                        // Best-effort persistence: a cache write failure must not
+                        // discard answers the provider already returned.
+                        let _ = cache.put(&key, req.kind.as_str(), answered_by, &answers);
+                    }
+                    mnemos_telemetry::global().record_with_latency(
+                        "mnemos-decision-gateway",
+                        "cache_miss",
+                        true,
+                        &format!(
+                            "kind={} provider={} model={}",
+                            req.kind,
+                            provider_id,
+                            answers.first().map_or("", |a| a.model_version.as_str())
+                        ),
+                        elapsed_ms(started),
+                    );
+                    // A fresh provider answer clears the last cached degradation.
+                    if let Ok(mut guard) = self.last_error.lock() {
+                        *guard = None;
+                    }
+                    if let Ok(mut guard) = self.degraded_kinds.lock() {
+                        *guard = Vec::new();
+                    }
+                    mnemos_telemetry::global().incr("decision.call", 1);
+                    return Ok(answers);
+                }
+                Err(err) => {
+                    mnemos_telemetry::global().record_with_latency(
+                        "mnemos-decision-gateway",
+                        "decide",
+                        false,
+                        &format!("kind={} provider={} failure={err}", req.kind, provider_id),
+                        elapsed_ms(started),
+                    );
+                    last_failure = Some(err);
+                }
+            }
         }
-        mnemos_telemetry::global().record_with_latency(
-            "mnemos-decision-gateway",
-            "cache_miss",
-            true,
-            &format!(
-                "kind={} provider={} model={}",
-                req.kind,
-                self.provider.id(),
-                answers.first().map_or("", |a| a.model_version.as_str())
-            ),
-            elapsed_ms(started),
-        );
-        // A fresh provider answer clears the last cached degradation.
-        if let Ok(mut guard) = self.last_error.lock() {
-            *guard = None;
+
+        // Every candidate failed: cached state for `status` is one short line,
+        // no raw input and no provider response body.
+        if let Some(err) = last_failure {
+            if let Ok(mut guard) = self.last_error.lock() {
+                *guard = Some(brief_error(&err));
+            }
         }
         if let Ok(mut guard) = self.degraded_kinds.lock() {
-            *guard = Vec::new();
+            *guard = vec![req.kind.to_string()];
         }
-        mnemos_telemetry::global().incr("decision.call", 1);
-        Ok(answers)
+        mnemos_telemetry::global().incr("decision.degraded", 1);
+        Err(GatewayError::Degraded {
+            kinds: vec![req.kind],
+        })
     }
 
     #[must_use]
     pub fn provider_id(&self) -> &str {
-        self.provider.id()
+        &self.default_provider
     }
 
     #[must_use]
@@ -171,7 +267,7 @@ impl Gateway {
             .map(|guard| guard.clone())
             .unwrap_or_default();
         GatewayStatus {
-            provider: self.provider.id().to_string(),
+            provider: self.default_provider.clone(),
             model: self.model.clone(),
             transport: self.transport.clone(),
             cache_hits: self.cache_hits(),

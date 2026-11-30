@@ -15,7 +15,9 @@ mod cache;
 mod error;
 mod gateway;
 mod mock;
+mod registry;
 mod retry;
+mod routing;
 mod systemone;
 mod transport;
 mod types;
@@ -24,6 +26,7 @@ pub use cache::{cache_key, to_hex};
 pub use error::{GatewayError, Result};
 pub use gateway::{Gateway, GatewayStatus};
 pub use mock::MockProvider;
+pub use registry::Registry;
 pub use systemone::{HttpResponse, HttpTransport, ProviderOptions, SystemOneProvider};
 pub use transport::{
     host_from_base, instance_headers, transport_from_base, transport_from_base_with_timeout,
