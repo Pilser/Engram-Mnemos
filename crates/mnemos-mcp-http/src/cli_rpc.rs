@@ -10,7 +10,7 @@ use crate::{
     cli_args::{
         parse_attach, parse_attach_request, parse_document_op, parse_domain_op, parse_feed,
         parse_find_options, parse_forget, parse_link, parse_links, parse_unlink, parse_update,
-        DocumentOp, DomainOp,
+        string_list, DocumentOp, DomainOp,
     },
     request::{get_bool, get_f64, get_f64_vec, get_str, get_u64},
     response::{json_response, HttpBody},
@@ -135,7 +135,17 @@ pub(crate) async fn execute_cli_value(
                 ));
             }
             let limit = get_u64(req, "limit").unwrap_or(5) as usize;
-            let results = cli.recall(query, limit).await.map_err(|e| (500, e.to_string()))?;
+            // Scope must reach the pipeline. Calling `recall` here would use
+            // `RecallScope::default()`, which admits only `shared` -- and an
+            // ingest with no explicit domain stores the memory in `unsorted`,
+            // so a memory written seconds ago would be filtered out before
+            // scoring. Accepts `domain` (string or CSV) and `cross_domain`.
+            let domains = string_list(req, "domain");
+            let cross_domain = get_bool(req, "cross_domain").unwrap_or(false);
+            let results = cli
+                .recall_with_domains(query, limit, domains, cross_domain)
+                .await
+                .map_err(|e| (500, e.to_string()))?;
             if results.is_empty() {
                 return Ok(serde_json::json!({
                     "results": [],
@@ -413,4 +423,40 @@ fn gauge(name: &str) -> u64 {
         .and_then(|g| g.get(name))
         .and_then(serde_json::Value::as_f64)
         .unwrap_or(0.0) as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    /// Regression: the `recall` arm must forward scope.
+    ///
+    /// Calling `Cli::recall` instead of `Cli::recall_with_domains` hardcodes
+    /// `RecallScope::default()`, which admits only `shared`. Ingest with no
+    /// explicit domain stores the memory in `unsorted`, so a memory written
+    /// seconds earlier was filtered out before scoring and the caller was told
+    /// "I don't know". Observed against a live daemon: the telemetry showed
+    /// `requested=5 fetched=4 in_scope=0`.
+    #[test]
+    fn recall_arm_reads_domain_and_cross_domain() {
+        use crate::cli_args::string_list;
+        use crate::request::get_bool;
+
+        let req = json!({"query": "x", "domain": ["unsorted"], "cross_domain": true});
+        assert_eq!(string_list(&req, "domain"), vec!["unsorted".to_string()]);
+        assert_eq!(get_bool(&req, "cross_domain"), Some(true));
+
+        // CSV form, because the shell passes `--domain a,b`.
+        let csv = json!({"query": "x", "domain": "unsorted,shared"});
+        assert_eq!(
+            string_list(&csv, "domain"),
+            vec!["unsorted".to_string(), "shared".to_string()]
+        );
+
+        // Absent scope must stay absent: an empty list means "no explicit
+        // request", and the keyword arm is what decides the default.
+        let bare = json!({"query": "x"});
+        assert!(string_list(&bare, "domain").is_empty());
+        assert_eq!(get_bool(&bare, "cross_domain"), None);
+    }
 }

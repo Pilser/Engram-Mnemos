@@ -12,7 +12,7 @@ use crate::cli_args::{optional_str, required_str};
 use crate::request::{get_bool, get_f64_vec, get_u64};
 
 /// String list from a JSON array or a comma-separated string.
-fn string_list(req: &Value, key: &str) -> Vec<String> {
+pub(crate) fn string_list(req: &Value, key: &str) -> Vec<String> {
     match req.get(key) {
         Some(Value::Array(items)) => items
             .iter()

@@ -10,7 +10,7 @@ use crate::request::{get_bool, get_str, get_u64};
 
 // Artifact parsers live in their own module to keep this file under 500
 // lines; re-exported here so `cli_rpc` imports all field parsers from one path.
-pub(crate) use crate::artifact_args::{parse_attach_request, parse_find_options};
+pub(crate) use crate::artifact_args::{parse_attach_request, parse_find_options, string_list};
 
 /// A required string, rejecting a blank value with a usage hint.
 pub(crate) fn required_str<'a>(
