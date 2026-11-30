@@ -49,7 +49,7 @@ unchanged, `ensure_indexes` creates all nine.
 | WP | Slices | Status | Owner | Notes |
 |---|---|---|---|---|
 | WP-08 Provider transport | D-3 | **done** | worker / hy4 | CI green. Trait in core, impls in the gateway. **Not wired into boot yet** — WP-13 does that. |
-| WP-12 Surfaces | S-1, S-2 | **review** | worker / hy4 + main | `/cli` arms, working artifact downloads, catalog drift guard, shared status builders in `mnemos-core` so the daemon and the HTTP mirror cannot drift. **Gap:** `find`/`attach` still have no `Cli` method, so their mirror paths stay removed. |
+| WP-12 Surfaces | S-1, S-2 | **done** | worker / hy4 + main | `test-all` green (`46361595043`): 318 passed. `attach`/`find` now have `Cli` methods and a production `ArtifactRegistry` — it was constructed *only* in a test before, so register/find were implemented and unreachable. HTTP `/attach` + `/find`, MCP `engram_attach` + `engram_find`. `find` never embeds; an unconfigured registry errors rather than returning `[]`. **Gaps:** no shell commands; `content_base64` needs a base64 crate. |
 | WP-13 Unix socket | S-3 | **done** | worker / hy4 | CI `46328194946` green. Daemon listens on the socket; **`try_daemon` still uses TCP** — client routing is WP-12/14. |
 
 ---
