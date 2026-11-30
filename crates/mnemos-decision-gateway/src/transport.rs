@@ -116,8 +116,19 @@ impl TcpTransport {
 #[async_trait]
 impl ProviderTransport for TcpTransport {
     async fn post_json(&self, path: &str, body: &Value) -> std::result::Result<Value, TransportError> {
-        let path = if path.starts_with('/') { path.to_string() } else { format!("/{path}") };
-        let url = format!("{}{}", self.base_url, path);
+        // Accept both a request path and a fully-formed URL. A deployment that
+        // names its endpoint as the base URL yields no path at all, and blindly
+        // prepending the base to that produced
+        // `https://host/v1/decisionshttps://host/v1/decisions`; forcing "/"
+        // instead produced a trailing slash, which the provider answers with
+        // 307, and `reqwest` does not follow redirects on POST. Both surfaced
+        // as an auth error from a valid key.
+        let url = if path.starts_with("http://") || path.starts_with("https://") {
+            path.to_string()
+        } else {
+            let path = if path.starts_with('/') { path.to_string() } else { format!("/{path}") };
+            format!("{}{}", self.base_url, path)
+        };
         let mut request = self
             .client
             .post(url)
@@ -338,6 +349,24 @@ impl HttpTransport for ProviderHttpTransport {
         body: &Value,
     ) -> Result<HttpResponse> {
         let base = self.base_url.trim().trim_end_matches('/');
+        // When the base URL *is* the endpoint (a deployment naming its own
+        // path), there is no request path to strip. Hand the adapter the full
+        // URL; `TcpTransport` sends an absolute URL unchanged rather than
+        // prepending the base to it a second time.
+        if url.trim_end_matches('/') == base {
+            return match self.transport.post_json(base, body).await {
+                Ok(value) => Ok(HttpResponse { status: 200, text: value.to_string() }),
+                Err(TransportError::Http { status, body }) => Ok(HttpResponse { status, text: body }),
+                Err(TransportError::Unreachable(message)) => Err(GatewayError::Transport {
+                    provider: self.transport.describe(),
+                    message,
+                }),
+                Err(TransportError::Decode(message)) => Err(GatewayError::Wire {
+                    provider: self.transport.describe(),
+                    message,
+                }),
+            };
+        }
         let path = url.strip_prefix(base).unwrap_or(url);
         let path = if path.is_empty() { "/" } else { path };
         match self.transport.post_json(path, body).await {
