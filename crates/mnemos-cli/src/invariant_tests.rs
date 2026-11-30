@@ -12,7 +12,7 @@ use mnemos_ingestion::IngestionPipeline;
 use mnemos_retrieval::RetrievalPipeline;
 use mnemos_storage::Storage;
 use mnemos_stimulation::StimulationEngine;
-use mnemos_testkit::{exclusive_store, FixedEmbedder, TEST_EMBEDDING_DIM};
+use mnemos_testkit::{test_store, FixedEmbedder, TEST_EMBEDDING_DIM};
 
 struct FixtureTagger;
 struct FixtureScorer;
@@ -44,11 +44,7 @@ fn embedder() -> Box<dyn EmbeddingProvider> {
 }
 
 async fn test_cli() -> Cli {
-    // Exclusive for the whole test: the engine's index registration is
-    // process-global, and each #[tokio::test] has its own runtime, so a store
-    // cannot be shared across tests. Bind the guard for the test's duration.
-    let exclusive = exclusive_store().await;
-    let storage = exclusive.storage.clone();
+    let storage = test_store().await;
     let ingestion = IngestionPipeline::new(
         Box::new(FixtureTagger),
         Box::new(FixtureScorer),

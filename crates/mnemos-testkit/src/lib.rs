@@ -10,11 +10,7 @@ mod store;
 
 pub use embedders::{CountingEmbedder, FixedEmbedder};
 pub use env::{temp_dir, TestDir};
-pub use store::{
-    exclusive_store, memory_config, test_store, test_store_with_dim,
-    ExclusiveStore,
-    TEST_EMBEDDING_DIM,
-};
+pub use store::{memory_config, test_store, test_store_with_dim, TEST_EMBEDDING_DIM};
 
 #[cfg(test)]
 mod index_tests;

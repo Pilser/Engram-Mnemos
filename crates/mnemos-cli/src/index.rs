@@ -122,6 +122,102 @@ pub fn index_names() -> Vec<&'static str> {
         .collect()
 }
 
+/// How long one index build may take before setup reports failure.
+///
+/// Matches the upstream contract tests: an in-memory build of an empty store is
+/// immediate, so a build that has not activated in this window is stuck rather
+/// than slow.
+const INDEX_ACTIVATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The operation ID a CREATE request was accepted under, if it was accepted.
+///
+/// `create_index_if_not_exists` is **asynchronous**: a fresh index comes back as
+/// `{"kind":"accepted","operation_id":…}` and is not queryable until a
+/// background lifecycle worker finishes building it. Treating `accepted` as
+/// "ready" is a race — the first read of that index fails with
+/// `index_not_found`. Only `already_active` means the index can be used now.
+///
+/// `existing_operation` (a converged request against a build already in flight)
+/// needs the same wait; it is not evidence that the index is live.
+fn pending_operation_id(response: &serde_json::Value) -> Option<String> {
+    let receipt = response.get("index").unwrap_or(response);
+    let receipt = match receipt {
+        serde_json::Value::Array(items) => items.first().unwrap_or(receipt),
+        other => other,
+    };
+    match receipt.get("kind").and_then(serde_json::Value::as_str) {
+        Some("accepted" | "existing_operation") => receipt
+            .get("operation_id")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string),
+        _ => None,
+    }
+}
+
+/// Block until one accepted index operation has activated.
+///
+/// Polls `get_index_operation`, the same surface Helix's own contract tests use.
+/// Returns `Err` when the build reaches a terminal non-success state or stops
+/// making progress, so a caller never proceeds against a half-built index.
+async fn await_index_activated(storage: &Storage, operation_id: &str, name: &str) -> Result<()> {
+    let deadline = std::time::Instant::now() + INDEX_ACTIVATION_TIMEOUT;
+    // Back off from a yield to 10 ms. A tight 2 ms poll for ten indexes means
+    // thousands of status round-trips against the same engine the builder is
+    // using, which slows the build we are waiting on.
+    let mut wait = std::time::Duration::from_millis(1);
+    loop {
+        let request = helix_db::QueryRequest::read(
+            read_batch()
+                .var_as("status", g().get_index_operation(operation_id))
+                .returning(["status"]),
+        );
+        let response: serde_json::Value = storage
+            .client()
+            .query(request)
+            .send()
+            .await
+            .map_err(|e| MnemosError::Storage(format!("{name}: index status: {e}")))?;
+        // The bound name carries one row; tolerate a one-element list in case
+        // the terminal is not folded by this engine build.
+        let row = match response.get("status") {
+            Some(serde_json::Value::Array(items)) => items.first().cloned(),
+            Some(other) => Some(other.clone()),
+            None => None,
+        };
+        let row = row.unwrap_or(serde_json::Value::Null);
+        let state = row
+            .get("status")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        match state {
+            "succeeded" => return Ok(()),
+            "queued" | "running" => {}
+            "blocked" | "aborted" => {
+                let detail = row
+                    .get("blocker_code")
+                    .or_else(|| row.get("message"))
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null);
+                return Err(MnemosError::Storage(format!(
+                    "{name}: index build {state} ({detail})"
+                )));
+            }
+            other => {
+                return Err(MnemosError::Storage(format!(
+                    "{name}: unexpected index operation state {other:?}"
+                )));
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(MnemosError::Storage(format!(
+                "{name}: index did not activate within {INDEX_ACTIVATION_TIMEOUT:?}"
+            )));
+        }
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(std::time::Duration::from_millis(10));
+    }
+}
+
 /// Create all ten indexes on `storage` (one-time / upgrade setup).
 ///
 /// This is the storage-only setup path shared by [`Cli::ensure_indexes`] and
@@ -166,9 +262,14 @@ pub async fn ensure_indexes(storage: &Storage, dim: std::num::NonZeroUsize) -> R
         };
         if index_was_present(&response) {
             report.present.push(name.to_string());
-        } else {
-            report.created.push(name.to_string());
+            continue;
         }
+        // Accepted is not created: wait for the lifecycle worker to activate it,
+        // or the first read of this index races the build.
+        if let Some(operation_id) = pending_operation_id(&response) {
+            await_index_activated(storage, &operation_id, name).await?;
+        }
+        report.created.push(name.to_string());
     }
 
     let ms = start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;

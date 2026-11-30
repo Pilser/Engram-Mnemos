@@ -7,7 +7,7 @@ use mnemos_edge_weights::EdgeWeights;
 use mnemos_embedding_trait::EmbeddingProvider;
 use mnemos_stimulation::StimulationEngine;
 use mnemos_storage::Storage;
-use mnemos_testkit::{exclusive_store, FixedEmbedder, TEST_EMBEDDING_DIM};
+use mnemos_testkit::{test_store, FixedEmbedder, TEST_EMBEDDING_DIM};
 use serde_json::Value;
 
 fn pipeline(storage: Storage) -> RetrievalPipeline {
@@ -105,11 +105,7 @@ async fn c1_zero_cross_domain_leakage_at_any_limit() {
     // indexes process-globally, so per-test stores fight over the same
     // registration and one recalls into index_not_found. Tests isolate
     // themselves with distinct domains instead.
-    // Exclusive for the whole test: the engine's index registration is
-    // process-global, and each #[tokio::test] has its own runtime, so a store
-    // cannot be shared across tests. Bind the guard for the test's duration.
-    let exclusive = exclusive_store().await;
-    let storage = exclusive.storage.clone();
+    let storage = test_store().await;
     for _ in 0..10 {
         seed_engram(&storage, "python", "domain-a", -1, -1, -1, -1, -1).await;
         seed_engram(&storage, "python", "domain-b", -1, -1, -1, -1, -1).await;
@@ -137,11 +133,7 @@ async fn c3_negative_reward_in_a_leaves_b_byte_identical() {
     // indexes process-globally, so per-test stores fight over the same
     // registration and one recalls into index_not_found. Tests isolate
     // themselves with distinct domains instead.
-    // Exclusive for the whole test: the engine's index registration is
-    // process-global, and each #[tokio::test] has its own runtime, so a store
-    // cannot be shared across tests. Bind the guard for the test's duration.
-    let exclusive = exclusive_store().await;
-    let storage = exclusive.storage.clone();
+    let storage = test_store().await;
     seed_engram(&storage, "alpha", "domain-a", -1, -1, -1, -1, -1).await;
     seed_engram(&storage, "alpha", "domain-a", -1, -1, -1, -1, -1).await;
     seed_engram(&storage, "beta", "domain-b", -1, -1, -1, -1, -1).await;
@@ -232,11 +224,7 @@ async fn c6_order_agrees_across_annotation_sequence_info_and_feed() {
     // indexes process-globally, so per-test stores fight over the same
     // registration and one recalls into index_not_found. Tests isolate
     // themselves with distinct domains instead.
-    // Exclusive for the whole test: the engine's index registration is
-    // process-global, and each #[tokio::test] has its own runtime, so a store
-    // cannot be shared across tests. Bind the guard for the test's duration.
-    let exclusive = exclusive_store().await;
-    let storage = exclusive.storage.clone();
+    let storage = test_store().await;
     let props: Vec<(&str, PropertyInput)> = vec![
         ("title", PropertyInput::from("Chain doc")),
         ("description", PropertyInput::from("fixture")),
@@ -384,11 +372,7 @@ async fn c7_forty_chunk_recall_has_zero_extra_annotation_reads() {
     // indexes process-globally, so per-test stores fight over the same
     // registration and one recalls into index_not_found. Tests isolate
     // themselves with distinct domains instead.
-    // Exclusive for the whole test: the engine's index registration is
-    // process-global, and each #[tokio::test] has its own runtime, so a store
-    // cannot be shared across tests. Bind the guard for the test's duration.
-    let exclusive = exclusive_store().await;
-    let storage = exclusive.storage.clone();
+    let storage = test_store().await;
     for i in 0..40_i64 {
         seed_engram(&storage, "chunked", DOMAIN_SHARED, -1, i, i, -1, i).await;
     }
