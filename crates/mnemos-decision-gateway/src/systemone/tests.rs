@@ -299,3 +299,58 @@ async fn circuit_opens_after_consecutive_failures() {
     assert!(matches!(err, GatewayError::CircuitOpen { .. }));
     assert_eq!(transport.calls(), 2);
 }
+
+/// The base URL is a deployment value and may carry a path.
+///
+/// Appending `/v1/systemone` unconditionally sent
+/// `https://api.inceptionlabs.ai/v1/decisions/v1/systemone` and 404'd, while
+/// the same host answered 200 at `/v1/decisions` and `/v1/systemone`. That
+/// looked like a dead vendor, not a wrong URL.
+#[test]
+fn systemone_url_respects_an_existing_base_path() {
+    // No path: the documented TypeSafe shape.
+    assert_eq!(
+        systemone_url("https://api.typesafe.ai"),
+        "https://api.typesafe.ai/v1/systemone"
+    );
+    assert_eq!(
+        systemone_url("https://api.typesafe.ai/"),
+        "https://api.typesafe.ai/v1/systemone"
+    );
+    // A base that already names `/v1` must not get it twice.
+    assert_eq!(
+        systemone_url("https://api.inceptionlabs.ai/v1"),
+        "https://api.inceptionlabs.ai/v1/systemone"
+    );
+    assert_eq!(
+        systemone_url("https://api.inceptionlabs.ai/v1beta/openai"),
+        "https://api.inceptionlabs.ai/v1beta/openai/v1/systemone"
+    );
+    // A deeper path keeps `/v1` under it.
+    assert_eq!(
+        systemone_url("https://api.inceptionlabs.ai/v1/decisions"),
+        "https://api.inceptionlabs.ai/v1/decisions/systemone"
+    );
+}
+
+/// A socket base must stay a literal prefix of the URL.
+///
+/// The transport recovers the request path by stripping `base_url`, so a URL
+/// that inserts anything before `?host=` stops matching and is sent as an
+/// absolute URI instead of an origin-form request line.
+#[test]
+fn systemone_url_appends_at_the_end_even_with_a_host_query() {
+    let base = "http+unix:///run/wrap/llm.sock?host=api";
+    let url = systemone_url(base);
+    assert_eq!(url, "http+unix:///run/wrap/llm.sock?host=api/v1/systemone");
+    assert!(
+        url.strip_prefix(base).is_some(),
+        "base must remain a prefix so the transport can strip it: {url}"
+    );
+    // A socket path is filesystem, so `/v1` is never implied by it.
+    let nested = "http+unix:///run/wrap/llm.sock/v1?host=api";
+    assert_eq!(
+        systemone_url(nested),
+        "http+unix:///run/wrap/llm.sock/v1?host=api/v1/systemone"
+    );
+}

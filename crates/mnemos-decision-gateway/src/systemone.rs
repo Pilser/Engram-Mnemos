@@ -164,10 +164,7 @@ impl DecisionProvider for SystemOneProvider {
         self.check_circuit()?;
         let started = Instant::now();
         let body = build_request_body(&self.options.model, req)?;
-        let url = format!(
-            "{}/v1/systemone",
-            self.options.base_url.trim_end_matches('/')
-        );
+        let url = systemone_url(&self.options.base_url);
         let bearer = if self.options.api_key.is_empty() {
             None
         } else {
@@ -362,8 +359,54 @@ pub(crate) fn parse_response(value: &Value, req: &DecisionRequest) -> Result<(Ve
     Ok((answers, response.usage))
 }
 
-pub(crate) fn truncate(text: &str, limit: usize) -> String {
-    if text.chars().count() <= limit {
+/// The System One endpoint for a configured base URL.
+///
+/// The base URL is a *deployment* value and may already carry a path:
+/// `https://api.typesafe.ai`, `https://api.inceptionlabs.ai/v1`, or a local
+/// `http+unix://...?host=x`. Appending `/v1/systemone` unconditionally sent
+/// `https://api.inceptionlabs.ai/v1/decisions/v1/systemone` and 404'd, which
+/// looked exactly like "the vendor is down" rather than "the URL is wrong".
+///
+/// So the suffix depends on what the base already names:
+///
+/// - socket URL → `/v1/systemone`
+/// - origin only, or any path without `v1` → `/v1/systemone`
+/// - path that already ends in a `v1` segment → `/systemone`
+///
+/// The suffix is always appended at the **end**, even when the base carries a
+/// `?host=` query. `ProviderHttpTransport` strips `base_url` as a literal
+/// prefix to recover the request path, so a URL that inserts anything before
+/// the query stops being a prefix match and is sent as an absolute URI — the
+/// exact bug the origin-form test exists to catch.
+#[must_use]
+pub fn systemone_url(base_url: &str) -> String {
+    let base = base_url.trim().trim_end_matches('/');
+    let socket = base.starts_with("http+unix://") || base.starts_with("unix:");
+    if socket || !has_v1_segment(base) {
+        format!("{base}/v1/systemone")
+    } else {
+        format!("{base}/systemone")
+    }
+}
+
+/// Whether the URL path already contains a `v1` segment.
+fn has_v1_segment(url: &str) -> bool {
+    match url.split_once("://") {
+        Some((_, rest)) => match rest.split_once('/') {
+            // Drop the `?host=` query: it is not part of the path.
+            Some((_, path)) => path
+                .split('?')
+                .next()
+                .unwrap_or(path)
+                .split('/')
+                .any(|segment| segment == "v1"),
+            None => false,
+        },
+        None => false,
+    }
+}
+
+pub(crate) fn truncate(text: &str, limit: usize) -> String {    if text.chars().count() <= limit {
         text.to_string()
     } else {
         let mut out: String = text.chars().take(limit).collect();
