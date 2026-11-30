@@ -64,6 +64,7 @@ mod invariant_tests;
 mod pipeline;
 mod queries;
 mod recall;
+mod recall_stimulated;
 mod reward;
 mod scope;
 mod score;
