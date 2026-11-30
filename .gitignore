@@ -19,6 +19,12 @@
 !tests/**
 !examples/
 !examples/**
+!deploy/
+!deploy/**
+**/__pycache__/
+**/*.pyc
+!deploy/.env.example
+deploy/.env
 !docs/
 !docs/**
 !models/
