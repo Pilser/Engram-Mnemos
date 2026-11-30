@@ -47,19 +47,16 @@ class Upstream:
     def resolve(self, path: str) -> str | None:
         """Upstream URL for a request path, or None when this upstream does not own it.
 
-        Engram sends the *full* path relative to the base URL (it builds
-        `format!("{base}/chat/completions")` and the transport strips the base),
-        so `/v1/chat/completions` must map to `{base_url}/chat/completions`.
-        Both forms are accepted: with and without the prefix.
+        Engram's providers post *bare suffixes* (`/chat/completions`,
+        `/embeddings`) and each strips the configured base first, so a request
+        path normally has no base prefix at all. It is accepted either way:
+        a caller that keeps the prefix (`/v1/chat/completions`) resolves to the
+        same upstream URL, because the prefix is the base's own path.
         """
         prefix = self.path_prefix
-        suffix: str | None = None
-        if prefix and path.startswith(prefix):
+        suffix = path
+        if prefix and path.startswith(prefix + "/"):
             suffix = path[len(prefix) :]
-        elif not prefix:
-            suffix = path
-        if suffix is None:
-            return None
         if not suffix.startswith("/"):
             suffix = "/" + suffix
         return f"{self.base_url.rstrip('/')}{suffix}"
