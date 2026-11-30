@@ -30,6 +30,10 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Debug-build async futures for storage + registry tests are deep enough to
+  # exhaust the default 2 MB test stack. 8 MB costs nothing in CI and avoids
+  # boxing every test body.
+  RUST_MIN_STACK: "8388608"
   SCCACHE_GHA_ENABLED: "true"
   RUSTC_WRAPPER: sccache
 

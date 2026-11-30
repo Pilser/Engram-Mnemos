@@ -7,6 +7,7 @@
 //! out of scope. Files are capped at 256 MiB.
 
 use super::HttpBody;
+use mnemos_artifacts::{content_disposition, etag_for, etag_matches};
 use bytes::Bytes;
 use http_body_util::{BodyExt as _, Full};
 use std::future::Future;
@@ -77,54 +78,6 @@ pub fn bad_request() -> hyper::Response<HttpBody> {
 /// 405 for a non-GET request on the download route.
 fn method_not_allowed() -> hyper::Response<HttpBody> {
     text_response(hyper::StatusCode::METHOD_NOT_ALLOWED, "method not allowed")
-}
-
-/// RFC 6266-safe `Content-Disposition` value (header injection is stripped).
-fn content_disposition(name: &str, inline: bool) -> String {
-    let clean: String = name
-        .chars()
-        .filter(|ch| !matches!(ch, '\r' | '\n' | '"'))
-        .collect();
-    let clean = if clean.is_empty() {
-        "?".to_string()
-    } else {
-        clean
-    };
-    let disposition = if inline { "inline" } else { "attachment" };
-    if clean.is_ascii() {
-        return format!("{disposition}; filename=\"{clean}\"");
-    }
-    let mut ascii = String::with_capacity(clean.len());
-    for byte in clean.bytes() {
-        ascii.push(if byte.is_ascii() { byte as char } else { '?' });
-    }
-    let mut encoded = String::with_capacity(clean.len());
-    for byte in clean.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
-            encoded.push(byte as char);
-        } else {
-            encoded.push('%');
-            encoded.push_str(&format!("{byte:02X}"));
-        }
-    }
-    format!("{disposition}; filename=\"{ascii}\"; filename*=UTF-8''{encoded}")
-}
-
-/// Strong ETag for a sha256.
-fn etag_for(sha256: &str) -> String {
-    format!("\"{sha256}\"")
-}
-
-/// `If-None-Match` accepts comma-separated ETags and `*`.
-fn etag_matches(if_none_match: Option<&str>, sha256: &str) -> bool {
-    let Some(header) = if_none_match else {
-        return false;
-    };
-    let etag = etag_for(sha256);
-    header
-        .split(',')
-        .map(str::trim)
-        .any(|candidate| candidate == "*" || candidate == etag)
 }
 
 /// `?download=1` or `?inline=0` forces attachment.
@@ -244,19 +197,6 @@ mod tests {
         assert_eq!(parse_artifact_path("/artifact/"), Some(Err(())));
         assert_eq!(parse_artifact_path("/artifact/1/2"), Some(Err(())));
         assert_eq!(parse_artifact_path("/recall"), None);
-    }
-
-    #[test]
-    fn disposition_strips_injection_and_encodes_non_ascii() {
-        assert_eq!(
-            content_disposition("a\"b\r\nc.txt", true),
-            "inline; filename=\"abc.txt\""
-        );
-        assert_eq!(
-            content_disposition("café.txt", false),
-            "attachment; filename=\"caf?.txt\"; filename*=UTF-8''caf%C3%A9.txt"
-        );
-        assert_eq!(content_disposition("", true), "inline; filename=\"?\"");
     }
 
     #[test]

@@ -194,7 +194,13 @@ impl ProviderTransport for UnixTransport {
         tokio::spawn(connection);
 
         let path = if path.starts_with('/') { path.to_string() } else { format!("/{path}") };
-        let uri = format!("http://{}{}", self.host_header, path);
+        // Origin-form request line (`POST /v1/...`), which is what a reverse
+        // proxy on a Unix socket expects. An absolute URI here would emit
+        // `POST http://host/v1/...`, and hyper cannot build one without a
+        // scheme+authority, so we set the authority separately.
+        let uri = path.parse::<hyper::Uri>().map_err(|err| {
+            TransportError::Unreachable(format!("invalid request path {path:?}: {err}"))
+        })?;
         let mut builder = hyper::Request::builder()
             .method(hyper::Method::POST)
             .uri(uri)

@@ -10,7 +10,7 @@ mnemos-storage = { workspace = true }
 mnemos-cli = { workspace = true }
 mnemos-embedding-trait = { workspace = true }
 async-trait = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["sync"] }
 serde_json = { workspace = true }
 
 [lints]

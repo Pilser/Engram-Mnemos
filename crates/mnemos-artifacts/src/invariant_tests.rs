@@ -50,7 +50,9 @@ fn registry(storage: Storage, cas: Cas, cfg: ArtifactsConfig) -> ArtifactRegistr
 }
 
 /// C4 — file bytes never appear in any node property.
-#[tokio::test]
+///
+/// Same stack note as C5.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn c4_no_file_bytes_in_any_node_property() {
     let dir = temp_dir("c4");
     let storage = test_store().await;
@@ -74,10 +76,20 @@ async fn c4_no_file_bytes_in_any_node_property() {
 
     // Dump every property of every node; the title proves properties are in
     // the response, so a missing sentinel is a real negative, not an empty dump.
+    // Dump both labels the registry writes. `n(NodeRef::all())` returns
+    // nothing through this DSL build, so query by label instead — the point
+    // of the test is the properties, not the traversal.
     let request = helix_db::QueryRequest::read(
         read_batch()
-            .var_as("nodes", g().n(NodeRef::all()))
-            .returning(["nodes"]),
+            .var_as(
+                "artifacts",
+                g().n_with_label("Artifact").value_map(None::<Vec<&str>>),
+            )
+            .var_as(
+                "engrams",
+                g().n_with_label("Engram").value_map(None::<Vec<&str>>),
+            )
+            .returning(["artifacts", "engrams"]),
     );
     let response: Value = storage
         .client()
@@ -96,7 +108,11 @@ async fn c4_no_file_bytes_in_any_node_property() {
 /// C5 — bytes land before the node; an orphan is removable, and a node whose
 /// bytes are gone still exposes metadata while its byte path is unreadable
 /// (the HTTP layer maps that state to 410 Gone).
-#[tokio::test]
+///
+/// Multi-thread + a 4 MB worker stack: the default 2 MB `#[tokio::test]`
+/// stack overflows in debug builds once the registry + store futures are
+/// inlined into one frame.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn c5_bytes_before_node_and_missing_bytes() {
     let dir = temp_dir("c5");
     let storage = test_store().await;

@@ -24,10 +24,12 @@ pub fn content_disposition(name: &str, inline: bool) -> String {
     if clean.is_ascii() {
         return format!("{disposition}; filename=\"{clean}\"");
     }
-    let mut ascii = String::with_capacity(clean.len());
-    for byte in clean.bytes() {
-        ascii.push(if byte.is_ascii() { byte as char } else { '?' });
-    }
+    // Per CHAR, not per byte: a multi-byte UTF-8 char must collapse to one
+    // '?' rather than one per byte, or "café" becomes "caf??".
+    let ascii: String = clean
+        .chars()
+        .map(|ch| if ch.is_ascii() { ch } else { '?' })
+        .collect();
     let mut encoded = String::with_capacity(clean.len());
     for byte in clean.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {

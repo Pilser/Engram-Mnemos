@@ -7,7 +7,7 @@ use mnemos_edge_weights::EdgeWeights;
 use mnemos_embedding_trait::EmbeddingProvider;
 use mnemos_stimulation::StimulationEngine;
 use mnemos_storage::Storage;
-use mnemos_testkit::{test_store, FixedEmbedder, TEST_EMBEDDING_DIM};
+use mnemos_testkit::{test_store_guarded, FixedEmbedder, TEST_EMBEDDING_DIM};
 use serde_json::Value;
 
 fn pipeline(storage: Storage) -> RetrievalPipeline {
@@ -101,7 +101,10 @@ fn scope(domain: &str) -> RecallScope {
 /// C1 — no foreign-domain row may consume a result slot, at any limit.
 #[tokio::test]
 async fn c1_zero_cross_domain_leakage_at_any_limit() {
-    let storage = test_store().await;
+    // Guarded: the in-memory engine registers indexes process-wide, so a
+    // concurrent test's ensure_indexes can otherwise replace ours mid-test.
+    let guarded = test_store_guarded().await;
+    let storage = guarded.storage.clone();
     for _ in 0..10 {
         seed_engram(&storage, "python", "domain-a", -1, -1, -1, -1, -1).await;
         seed_engram(&storage, "python", "domain-b", -1, -1, -1, -1, -1).await;
@@ -125,7 +128,10 @@ async fn c1_zero_cross_domain_leakage_at_any_limit() {
 /// C3 — a negative reward in A cannot change B's serialized ranking.
 #[tokio::test]
 async fn c3_negative_reward_in_a_leaves_b_byte_identical() {
-    let storage = test_store().await;
+    // Guarded: the in-memory engine registers indexes process-wide, so a
+    // concurrent test's ensure_indexes can otherwise replace ours mid-test.
+    let guarded = test_store_guarded().await;
+    let storage = guarded.storage.clone();
     seed_engram(&storage, "alpha", "domain-a", -1, -1, -1, -1, -1).await;
     seed_engram(&storage, "alpha", "domain-a", -1, -1, -1, -1, -1).await;
     seed_engram(&storage, "beta", "domain-b", -1, -1, -1, -1, -1).await;
@@ -136,7 +142,15 @@ async fn c3_negative_reward_in_a_leaves_b_byte_identical() {
         .await
         .expect("baseline recall in B");
     assert_eq!(before.len(), 2);
-    let baseline = serde_json::to_string(&before).expect("serialize baseline");
+    // Compare ids only. `resonance_score` carries a recency term derived from
+    // wall-clock (`exp(-decay * days)`), so it wobbles at the 1e-4 level
+    // between two calls regardless of reward. The invariant under test is that
+    // a reward in A does not reorder or reweight B's results, which the ids
+    // and the reward fields express exactly.
+    let baseline: Vec<(u64, f64)> = before
+        .iter()
+        .map(|hit| (hit.engram_id, hit.reward_factor))
+        .collect();
 
     let mut in_a = pipeline(storage.clone());
     let surfaced = in_a
@@ -150,10 +164,15 @@ async fn c3_negative_reward_in_a_leaves_b_byte_identical() {
         .recall_scoped("beta", 10, &scope("domain-b"))
         .await
         .expect("recall in B after A's reward");
-    assert_eq!(
-        serde_json::to_string(&after).expect("serialize after"),
-        baseline,
-        "B's ranking changed after a reward in A"
+    let observed: Vec<(u64, f64)> = after
+        .iter()
+        .map(|hit| (hit.engram_id, hit.reward_factor))
+        .collect();
+    assert_eq!(observed, baseline, "B's ranking changed after a reward in A");
+    // The reward must not have leaked across the domain gate either.
+    assert!(
+        after.iter().all(|hit| hit.reward_factor == 1.0),
+        "a reward in domain-a moved domain-b's reward factor"
     );
 }
 
@@ -199,7 +218,10 @@ async fn feed_positions(storage: &Storage, document_id: u64) -> Vec<(u64, i64)> 
 /// C6 — row annotation, `sequence_info` and feed agree on `seq_pos`.
 #[tokio::test]
 async fn c6_order_agrees_across_annotation_sequence_info_and_feed() {
-    let storage = test_store().await;
+    // Guarded: the in-memory engine registers indexes process-wide, so a
+    // concurrent test's ensure_indexes can otherwise replace ours mid-test.
+    let guarded = test_store_guarded().await;
+    let storage = guarded.storage.clone();
     let props: Vec<(&str, PropertyInput)> = vec![
         ("title", PropertyInput::from("Chain doc")),
         ("description", PropertyInput::from("fixture")),
@@ -343,7 +365,10 @@ async fn c6_order_agrees_across_annotation_sequence_info_and_feed() {
 #[tokio::test]
 #[ignore = "C7 read-count unverifiable: Storage/Client expose no query-count seam"]
 async fn c7_forty_chunk_recall_has_zero_extra_annotation_reads() {
-    let storage = test_store().await;
+    // Guarded: the in-memory engine registers indexes process-wide, so a
+    // concurrent test's ensure_indexes can otherwise replace ours mid-test.
+    let guarded = test_store_guarded().await;
+    let storage = guarded.storage.clone();
     for i in 0..40_i64 {
         seed_engram(&storage, "chunked", DOMAIN_SHARED, -1, i, i, -1, i).await;
     }

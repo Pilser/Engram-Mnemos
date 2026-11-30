@@ -182,14 +182,23 @@ impl Cas {
             {
                 continue;
             }
-            for entry in std::fs::read_dir(&shard).map_err(storage_error)? {
-                let path = entry.map_err(storage_error)?.path();
-                if !path.is_file() {
+            // Layout is root/ab/cd/<sha>: two shard levels, then the digest.
+            // Walking only one level returns nothing, which silently made
+            // gc/check report an empty store.
+            for inner in std::fs::read_dir(&shard).map_err(storage_error)? {
+                let inner = inner.map_err(storage_error)?.path();
+                if !inner.is_dir() {
                     continue;
                 }
-                if let Some(digest) = path.file_name().and_then(|name| name.to_str()) {
-                    if digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()) {
-                        found.push(digest.to_ascii_lowercase());
+                for entry in std::fs::read_dir(&inner).map_err(storage_error)? {
+                    let path = entry.map_err(storage_error)?.path();
+                    if !path.is_file() {
+                        continue;
+                    }
+                    if let Some(digest) = path.file_name().and_then(|name| name.to_str()) {
+                        if digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+                            found.push(digest.to_ascii_lowercase());
+                        }
                     }
                 }
             }

@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 mnemos-core = { workspace = true }
 mnemos-cli = { path = "../mnemos-cli" }
+mnemos-artifacts = { workspace = true }
 mnemos-mcp-server = { path = "../mnemos-mcp-server" }
 mnemos-mcp-tools = { path = "../mnemos-mcp-tools" }
 mnemos-mcp-protocol = { path = "../mnemos-mcp-protocol" }

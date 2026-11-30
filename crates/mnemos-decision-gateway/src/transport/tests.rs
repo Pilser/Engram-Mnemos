@@ -164,9 +164,15 @@ async fn unix_capture(key: &str, response: &str) -> Vec<u8> {
         reply(&mut stream, 200, &owned).await;
         raw
     });
+    // `host_header` is required (a Unix transport refuses an empty host), and
+    // the path carries the provider prefix: a socket base URL has no path
+    // component, unlike `http://host/v1`.
+    wait_for_socket(&socket).await;
     let base = socket_base(&socket);
-    let transport = transport_from_base(&base, "", headers(key)).expect("unix transport");
-    let _ = transport.post_json("/chat/completions", &chat_body()).await;
+    let transport = transport_from_base(&base, HOST, headers(key)).expect("unix transport");
+    let _ = transport
+        .post_json("/v1/chat/completions", &chat_body())
+        .await;
     let raw = server.await.expect("unix server task");
     let _ = std::fs::remove_file(&socket);
     raw
@@ -240,6 +246,20 @@ async fn missing_socket_is_unreachable() {
     assert!(matches!(err, TransportError::Unreachable(_)), "{err}");
 }
 
+/// Wait until the server has bound the socket file.
+///
+/// Polls the filesystem rather than connecting: a probe connect would consume
+/// one of the `accept()` iterations the status script depends on.
+async fn wait_for_socket(path: &std::path::Path) {
+    for _ in 0..200 {
+        if path.exists() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    panic!("server did not bind {}", path.display());
+}
+
 /// Serve `statuses` in order over one socket; count accepted connections.
 async fn serve_statuses(socket: std::path::PathBuf, statuses: Vec<u16>, count: Arc<AtomicUsize>) {
     let listener = UnixListener::bind(&socket).expect("bind unix socket");
@@ -260,6 +280,7 @@ async fn socket_429_is_retried_and_403_is_not() {
     let server_count = count.clone();
     let server_socket = socket.clone();
     let server = tokio::spawn(serve_statuses(server_socket, vec![429, 200], server_count));
+    wait_for_socket(&socket).await;
     let base = socket_base(&socket);
     let transport = transport_from_base(&base, "", headers("")).expect("unix transport");
     let provider = SystemOneProvider::with_provider_transport("test", options(&base), transport)
@@ -276,6 +297,7 @@ async fn socket_429_is_retried_and_403_is_not() {
     let server_count = count.clone();
     let server_socket = socket.clone();
     let server = tokio::spawn(serve_statuses(server_socket, vec![403], server_count));
+    wait_for_socket(&socket).await;
     let base = socket_base(&socket);
     let transport = transport_from_base(&base, "", headers("")).expect("unix transport");
     let provider = SystemOneProvider::with_provider_transport("test", options(&base), transport)

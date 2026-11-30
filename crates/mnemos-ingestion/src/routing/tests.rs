@@ -30,10 +30,20 @@ fn domain_route_bands_into_assign_review_and_quarantine() {
     let defaults = classify_domain_route(Some(("code.rust", 0.7)), None);
     assert_eq!(defaults.domain, "code.rust");
     assert!(!defaults.review);
+    // A confidence *between* the two policy thresholds must land in the
+    // review band. 0.5 is below both 0.99 and 0.98, so it would degrade —
+    // the band has to be probed between them.
     policy.tau_route_in = 0.99;
-    policy.tau_route_out = 0.98;
+    policy.tau_route_out = 0.10;
     let policy_band = classify_domain_route(Some(("cooking", 0.5)), Some(&policy));
-    assert!(policy_band.review, "tau values must come from DomainPolicy");
+    assert!(
+        policy_band.review && !policy_band.degraded,
+        "tau values must come from DomainPolicy"
+    );
+    // Below tau_out the same answer must degrade, proving tau_out is read too.
+    policy.tau_route_out = 0.60;
+    let below = classify_domain_route(Some(("cooking", 0.5)), Some(&policy));
+    assert!(below.degraded, "tau_out must come from DomainPolicy");
 
     let unavailable = classify_domain_route(None, None);
     assert_eq!(unavailable, DomainRoute::degraded());
