@@ -1,5 +1,6 @@
 //! Ebbinghaus decay sweep, optionally scoped to one domain.
 
+use crate::keep::{self, KeepCandidate};
 use crate::queries::{
     compress_engram, get_engrams_for_decay_check, get_engrams_for_decay_check_in_domain,
     promote_to_semantic, prune_engram,
@@ -60,6 +61,11 @@ impl ConsolidationPipeline {
     /// Same sweep as [`Self::run_decay_scoped`]; the returned report carries
     /// the per-domain breakdown in `by_domain`.
     ///
+    /// Clear-cut rows use the deterministic thresholds. Only engrams whose
+    /// retention lands in the ambiguous middle are batched into one
+    /// `memory_keep` decision; on a gateway failure they too take the
+    /// deterministic path, so degraded consolidation is unchanged.
+    ///
     /// # Errors
     ///
     /// Returns [`MnemosError::Storage`] when any `HelixDB` query fails.
@@ -84,51 +90,120 @@ impl ConsolidationPipeline {
         let now = chrono::Utc::now().timestamp() as f64;
 
         let mut report = ConsolidationReport::default();
-        for engram in &engrams {
+        // (index into `engrams`, decision input) for the ambiguous middle only.
+        let mut ambiguous: Vec<(usize, KeepCandidate<'_>)> = Vec::new();
+        for (index, engram) in engrams.iter().enumerate() {
             let days = (now - parse_timestamp_rfc3339(&engram.timestamp)) / 86400.0;
             let kept = retention(engram.decay_rate, days, engram.activation_count);
-            if kept < self.config.prune_retention
-                && engram.importance_score < self.config.prune_importance
-            {
-                let request = prune_engram(node_param(engram.id)?)
-                    .map_err(|e| MnemosError::Storage(e.to_string()))?;
-                let _: Value = self
-                    .storage
-                    .client()
-                    .query(request)
-                    .send()
-                    .await
-                    .map_err(|e| MnemosError::Storage(e.to_string()))?;
-                report.record(engram.domain.as_deref(), DecayAction::Prune);
-            } else if kept < self.config.compress_retention
-                && engram.importance_score < self.config.compress_importance
-            {
-                let request = compress_engram(node_param(engram.id)?)
-                    .map_err(|e| MnemosError::Storage(e.to_string()))?;
-                let _: Value = self
-                    .storage
-                    .client()
-                    .query(request)
-                    .send()
-                    .await
-                    .map_err(|e| MnemosError::Storage(e.to_string()))?;
-                report.record(engram.domain.as_deref(), DecayAction::Flag);
-            } else if kept > self.config.promote_retention
-                && engram.activation_count > self.config.promote_min_activations
-            {
-                let request = promote_to_semantic(node_param(engram.id)?)
-                    .map_err(|e| MnemosError::Storage(e.to_string()))?;
-                let _: Value = self
-                    .storage
-                    .client()
-                    .query(request)
-                    .send()
-                    .await
-                    .map_err(|e| MnemosError::Storage(e.to_string()))?;
-                report.record(engram.domain.as_deref(), DecayAction::Promote);
+            if self.gateway.is_some() && keep::in_ambiguous_band(&self.config, kept) {
+                ambiguous.push((
+                    index,
+                    KeepCandidate {
+                        id: engram.id,
+                        retention: kept,
+                        importance: engram.importance_score,
+                        episode_raw: &engram.episode_raw,
+                    },
+                ));
+                continue;
+            }
+            self.apply_deterministic(engram, kept, &mut report).await?;
+        }
+
+        if let Some(gateway) = &self.gateway {
+            if !ambiguous.is_empty() {
+                let candidates: Vec<KeepCandidate<'_>> =
+                    ambiguous.iter().map(|(_, candidate)| candidate.clone()).collect();
+                match keep::decide(gateway, &candidates).await {
+                    Some(prune_indices) => {
+                        for index in prune_indices {
+                            let engram_index = ambiguous[index].0;
+                            let engram = &engrams[engram_index];
+                            let request = prune_engram(node_param(engram.id)?)
+                                .map_err(|e| MnemosError::Storage(e.to_string()))?;
+                            let _: Value = self
+                                .storage
+                                .client()
+                                .query(request)
+                                .send()
+                                .await
+                                .map_err(|e| MnemosError::Storage(e.to_string()))?;
+                            report.record(engram.domain.as_deref(), DecayAction::Prune);
+                        }
+                    }
+                    None => {
+                        mnemos_telemetry::global().record(
+                            "mnemos-consolidation",
+                            "memory_keep.degraded",
+                            false,
+                            "gateway unavailable; applying deterministic policy to ambiguous rows",
+                        );
+                        // Degraded == today's behaviour: replay the fixed
+                        // thresholds for the rows the decision could not see.
+                        for (engram_index, _) in &ambiguous {
+                            let engram = &engrams[*engram_index];
+                            let days =
+                                (now - parse_timestamp_rfc3339(&engram.timestamp)) / 86400.0;
+                            let kept =
+                                retention(engram.decay_rate, days, engram.activation_count);
+                            self.apply_deterministic(engram, kept, &mut report).await?;
+                        }
+                    }
+                }
             }
         }
         Ok(report)
+    }
+
+    /// Today's fixed-threshold policy for one engram. Extracted verbatim so
+    /// the clear cases and the degraded path share one implementation.
+    async fn apply_deterministic(
+        &self,
+        engram: &EngramCandidate,
+        kept: f64,
+        report: &mut ConsolidationReport,
+    ) -> Result<()> {
+        if kept < self.config.prune_retention
+            && engram.importance_score < self.config.prune_importance
+        {
+            let request = prune_engram(node_param(engram.id)?)
+                .map_err(|e| MnemosError::Storage(e.to_string()))?;
+            let _: Value = self
+                .storage
+                .client()
+                .query(request)
+                .send()
+                .await
+                .map_err(|e| MnemosError::Storage(e.to_string()))?;
+            report.record(engram.domain.as_deref(), DecayAction::Prune);
+        } else if kept < self.config.compress_retention
+            && engram.importance_score < self.config.compress_importance
+        {
+            let request = compress_engram(node_param(engram.id)?)
+                .map_err(|e| MnemosError::Storage(e.to_string()))?;
+            let _: Value = self
+                .storage
+                .client()
+                .query(request)
+                .send()
+                .await
+                .map_err(|e| MnemosError::Storage(e.to_string()))?;
+            report.record(engram.domain.as_deref(), DecayAction::Flag);
+        } else if kept > self.config.promote_retention
+            && engram.activation_count > self.config.promote_min_activations
+        {
+            let request = promote_to_semantic(node_param(engram.id)?)
+                .map_err(|e| MnemosError::Storage(e.to_string()))?;
+            let _: Value = self
+                .storage
+                .client()
+                .query(request)
+                .send()
+                .await
+                .map_err(|e| MnemosError::Storage(e.to_string()))?;
+            report.record(engram.domain.as_deref(), DecayAction::Promote);
+        }
+        Ok(())
     }
 }
 

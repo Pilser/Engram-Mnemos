@@ -128,21 +128,27 @@ impl ArtifactRegistry {
     pub async fn register(&self, req: RegisterRequest) -> Result<RegisterOutcome> {
         let outcome = self.register_inner(req).await;
         match &outcome {
-            Ok(result) => mnemos_telemetry::global().record(
-                "mnemos-artifacts",
-                "register",
-                true,
-                &format!(
-                    "artifact_id={} deduped={}",
-                    result.artifact_id, result.deduped
-                ),
-            ),
-            Err(error) => mnemos_telemetry::global().record(
-                "mnemos-artifacts",
-                "register",
-                false,
-                &error.to_string(),
-            ),
+            Ok(result) => {
+                mnemos_telemetry::global().record(
+                    "mnemos-artifacts",
+                    "register",
+                    true,
+                    &format!(
+                        "artifact_id={} deduped={}",
+                        result.artifact_id, result.deduped
+                    ),
+                );
+                mnemos_telemetry::global().incr("artifacts.register", 1);
+            }
+            Err(error) => {
+                mnemos_telemetry::global().record(
+                    "mnemos-artifacts",
+                    "register",
+                    false,
+                    &error.to_string(),
+                );
+                mnemos_telemetry::global().incr("artifacts.register.error", 1);
+            }
         }
         outcome
     }

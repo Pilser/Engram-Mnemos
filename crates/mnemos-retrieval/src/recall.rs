@@ -153,9 +153,10 @@ impl RetrievalPipeline {
             recall_domain_for(scope),
         );
 
-        // Step 6: optional learned reranker (shadow unless alpha > 0), then
-        // drop off-topic hits (relevance floor), sort, take top N.
-        self.apply_reranker(&mut results);
+        // Step 6: one batched relevance decision replaces the linear reranker.
+        // The confidence gate can skip the API; a gateway failure leaves CRR
+        // ordering untouched. Then the deterministic floor, sort, take top N.
+        self.apply_recall_decisions(query, &mut results).await;
         apply_relevance_floor(&mut results);
         results.sort_by(|a, b| {
             b.resonance_score

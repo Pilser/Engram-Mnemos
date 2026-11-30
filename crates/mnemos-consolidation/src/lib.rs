@@ -20,6 +20,7 @@
 //! [`ConsolidationPipeline::run_mitosis`] returns a candidate count.
 
 mod decay;
+mod keep;
 mod mitosis;
 mod queries;
 mod report;
@@ -28,21 +29,37 @@ pub use decay::{domain_in_scope, retention};
 
 
 use mnemos_core::{ConsolidationConfig, ConsolidationReport, MnemosError, Result};
+use mnemos_decision_gateway::Gateway;
 use mnemos_storage::Storage;
 use serde::Deserialize;
 use serde_json::Value;
+use std::sync::Arc;
 
 /// Background maintenance pipeline: decay, flag for review, promote, mitosis.
 pub struct ConsolidationPipeline {
     pub(crate) storage: Storage,
     pub(crate) config: ConsolidationConfig,
+    /// Absent means today's deterministic Ebbinghaus policy for every row.
+    pub(crate) gateway: Option<Arc<Gateway>>,
 }
 
 impl ConsolidationPipeline {
     /// Build a pipeline over `storage` with `config` thresholds.
     #[must_use]
     pub fn new(storage: Storage, config: ConsolidationConfig) -> Self {
-        Self { storage, config }
+        Self {
+            storage,
+            config,
+            gateway: None,
+        }
+    }
+
+    /// Attach a decision gateway. Only engrams in the ambiguous retention
+    /// band are sent to it; clear cases keep the deterministic path.
+    #[must_use]
+    pub fn with_gateway(mut self, gateway: Arc<Gateway>) -> Self {
+        self.gateway = Some(gateway);
+        self
     }
 
     /// Full sleep cycle: decay pass plus mitosis detection, merged into one

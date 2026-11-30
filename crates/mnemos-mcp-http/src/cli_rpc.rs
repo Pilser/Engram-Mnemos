@@ -171,12 +171,33 @@ pub(crate) async fn execute_cli_value(
             .map(|s| serde_json::to_value(&s).unwrap_or_default())
             .map_err(|e| (500, e.to_string())),
         "status" => match cli.stats().await {
-            Ok(stats) => Ok(serde_json::json!({
-                "storage": {"ok": true, "stats": stats},
-                "learning": learning_summary(),
-                "embedding": {"ok": true, "note": "daemon: live ping via provider"},
-                "llm": {"ok": true, "note": "daemon: live ping via provider"},
-            })),
+            Ok(stats) => {
+                // Same blocks the daemon reports, minus the ones only the
+                // process owning the gateway and listeners can answer. Shared
+                // with `mnemos-app` so the shapes cannot drift.
+                // `from_env` is infallible; a failure would be a bug, and a
+                // request must not panic, so fall back to defaults.
+                let config = mnemos_core::MnemosConfig::from_env()
+                    .unwrap_or_else(|_| mnemos_core::MnemosConfig {
+                        storage: mnemos_core::StorageConfig::from_env(),
+                        llm: mnemos_core::LlmConfig::from_env(),
+                        stimulation: mnemos_core::StimulationConfig::default(),
+                        consolidation: mnemos_core::ConsolidationConfig::default(),
+                        artifacts: mnemos_core::ArtifactsConfig::from_env(),
+                        documents: mnemos_core::DocumentsConfig::from_env(),
+                        decisions: mnemos_core::DecisionsConfig::from_env(),
+                        transport: mnemos_core::TransportConfig::from_env(),
+                    });
+                Ok(serde_json::json!({
+                    "storage": {"ok": true, "stats": stats},
+                    "learning": learning_summary(),
+                    "embedding": {"ok": true, "note": "daemon: live ping via provider"},
+                    "llm": {"ok": true, "note": "daemon: live ping via provider"},
+                    "decisions": mnemos_core::decisions_status_from_config(&config),
+                    "artifacts": mnemos_core::artifacts_status(&config),
+                    "transport": mnemos_core::transport_status_from_config(&config),
+                }))
+            }
             Err(e) => Err((500, e.to_string())),
         },
         "setup" => {

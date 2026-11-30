@@ -22,6 +22,7 @@ pub(crate) fn get_engrams_for_decay_check() -> ReadBatch {
                     "activation_count",
                     "timestamp",
                     "importance_score",
+                    "episode_raw",
                 ])),
         )
         .returning(["engrams"])
@@ -45,6 +46,7 @@ pub(crate) fn get_engrams_for_decay_check_in_domain(domain: String) -> ReadBatch
                     "activation_count",
                     "timestamp",
                     "importance_score",
+                    "episode_raw",
                     "domain",
                 ])),
         )

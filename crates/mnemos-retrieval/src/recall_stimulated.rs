@@ -250,8 +250,8 @@ impl RetrievalPipeline {
             );
         }
 
-        // Optional learned reranker, relevance floor, resort, truncate.
-        self.apply_reranker(&mut seed_results);
+        // One batched relevance decision, relevance floor, resort, truncate.
+        self.apply_recall_decisions(query, &mut seed_results).await;
         apply_relevance_floor(&mut seed_results);
         seed_results.sort_by(|a, b| {
             b.resonance_score

@@ -153,6 +153,11 @@ struct Inner {
     events: VecDeque<Event>,
     total: u64,
     counters: HashMap<String, Counter>,
+    /// Named monotonic counters written by [`Telemetry::incr`] and derived
+    /// from every recorded event (cheap enough for `status` to read).
+    user_counters: HashMap<String, u64>,
+    /// Named point-in-time values written by [`Telemetry::gauge`].
+    gauges: HashMap<String, f64>,
     weights_history: VecDeque<WeightSnapshot>,
     system_history: VecDeque<SystemStatsSnapshot>,
     /// Cached open file handle: (date `YYYY-MM-DD`, file). Rotated when the
@@ -187,6 +192,8 @@ impl Telemetry {
                 events: VecDeque::with_capacity(MAX_EVENTS.min(64)),
                 total: 0,
                 counters: HashMap::new(),
+                user_counters: HashMap::new(),
+                gauges: HashMap::new(),
                 weights_history: VecDeque::with_capacity(MAX_SNAPSHOTS.min(32)),
                 system_history: VecDeque::with_capacity(MAX_SNAPSHOTS.min(32)),
                 file: None,
@@ -305,6 +312,15 @@ impl Telemetry {
             counter.latency_max_ms = counter.latency_max_ms.max(event.latency_ms);
         }
         inner.total += 1;
+        // Every `record` call also feeds the cheap named-counter view, so
+        // callers never need a second telemetry call site per event.
+        *inner
+            .user_counters
+            .entry(format!("op.{}", event.op))
+            .or_insert(0) += 1;
+        if !event.ok {
+            *inner.user_counters.entry("op.error".to_string()).or_insert(0) += 1;
+        }
         if inner.events.len() >= MAX_EVENTS {
             inner.events.pop_front();
         }
@@ -442,6 +458,35 @@ impl Telemetry {
             .lock()
             .map(|i| i.counters.clone())
             .unwrap_or_default()
+    }
+
+    /// Add `by` to a named monotonic counter. No-op if the lock is poisoned.
+    pub fn incr(&self, name: &str, by: u64) {
+        if let Ok(mut inner) = self.inner.lock() {
+            let slot = inner.user_counters.entry(name.to_string()).or_insert(0);
+            *slot = slot.saturating_add(by);
+        }
+    }
+
+    /// Set a named gauge to `value`. No-op if the lock is poisoned.
+    pub fn gauge(&self, name: &str, value: f64) {
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.gauges.insert(name.to_string(), value);
+        }
+    }
+
+    /// Named counters and gauges as JSON: `{"counters": {...}, "gauges": {...}}`.
+    #[must_use]
+    pub fn metrics_snapshot(&self) -> serde_json::Value {
+        self.inner.lock().map_or_else(
+            |_| serde_json::json!({"counters": {}, "gauges": {}}),
+            |inner| {
+                serde_json::json!({
+                    "counters": inner.user_counters,
+                    "gauges": inner.gauges,
+                })
+            },
+        )
     }
 
     /// Recent weight snapshots (oldest first).
@@ -608,6 +653,10 @@ impl Telemetry {
             "events": inner.events.iter().rev().take(100).cloned().collect::<Vec<_>>(),
             "diagnosis": diagnosis,
             "counters": inner.counters,
+            "metrics": {
+                "counters": inner.user_counters,
+                "gauges": inner.gauges,
+            },
             "weights_history": inner.weights_history.iter().cloned().collect::<Vec<_>>(),
             "system_history": inner.system_history.iter().cloned().collect::<Vec<_>>(),
         })
@@ -635,6 +684,22 @@ pub fn global() -> &'static Telemetry {
     GLOBAL.get_or_init(Telemetry::from_env)
 }
 
+/// Add `by` to a named counter on the process-wide telemetry instance.
+pub fn incr(name: &str, by: u64) {
+    global().incr(name, by);
+}
+
+/// Set a named gauge on the process-wide telemetry instance.
+pub fn gauge(name: &str, value: f64) {
+    global().gauge(name, value);
+}
+
+/// JSON snapshot of all named counters and gauges on the global instance.
+#[must_use]
+pub fn snapshot() -> serde_json::Value {
+    global().metrics_snapshot()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -652,6 +717,27 @@ mod tests {
         assert_eq!(snap.len(), 2);
         assert!(!snap[0].ok);
         assert_eq!(snap[0].detail, "boom");
+    }
+
+    #[test]
+    fn incr_gauge_snapshot_round_trip() {
+        let t = local();
+        t.incr("artifacts.register", 3);
+        t.incr("artifacts.register", 2);
+        t.gauge("artifacts.count", 5.0);
+        let snap = t.metrics_snapshot();
+        assert_eq!(snap["counters"]["artifacts.register"], 5);
+        assert_eq!(snap["gauges"]["artifacts.count"], 5.0);
+    }
+
+    #[test]
+    fn record_feeds_named_counters_without_extra_call_sites() {
+        let t = local();
+        t.record("c", "decide", true, "");
+        t.record("c", "decide", false, "boom");
+        let snap = t.metrics_snapshot();
+        assert_eq!(snap["counters"]["op.decide"], 2);
+        assert_eq!(snap["counters"]["op.error"], 1);
     }
 
     #[test]

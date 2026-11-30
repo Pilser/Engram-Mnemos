@@ -65,6 +65,7 @@ mod pipeline;
 mod queries;
 mod recall;
 mod recall_stimulated;
+mod relevance;
 mod reward;
 mod scope;
 mod score;

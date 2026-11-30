@@ -75,6 +75,7 @@ impl IngestionPipeline {
                 false,
                 "no explicit domain; routing to unsorted",
             );
+            mnemos_telemetry::global().incr("ingest.degraded", 1);
         }
         let id = self
             .ingest_inner(

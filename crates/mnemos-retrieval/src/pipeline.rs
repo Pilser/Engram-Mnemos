@@ -1,10 +1,12 @@
 use crate::queries::{get_engram_activation, set_engram_activation};
 use crate::thresholds::feedback_log_path;
 use mnemos_core::{EngramId, ResonanceResult};
+use mnemos_decision_gateway::Gateway;
 use mnemos_edge_weights::EdgeWeights;
 use mnemos_embedding_trait::EmbeddingProvider;
 use mnemos_stimulation::StimulationEngine;
 use mnemos_storage::Storage;
+use std::sync::Arc;
 
 /// One recall's ledger entry: edge attributions plus the engrams it surfaced.
 ///
@@ -47,6 +49,10 @@ pub struct RetrievalPipeline {
     /// monotonic. Replaces the old single `last_attributions` fallback.
     pub(crate) ledger: std::collections::HashMap<u64, RecallLedger>,
     pub(crate) next_recall_id: u64,
+    /// Absent means CRR-only recall: no decision call, today's behaviour.
+    pub(crate) gateway: Option<Arc<Gateway>>,
+    /// Whether the last recall had to skip decisions after a gateway failure.
+    pub(crate) last_recall_degraded: bool,
 }
 
 impl RetrievalPipeline {
@@ -92,7 +98,17 @@ impl RetrievalPipeline {
             last_features: Vec::new(),
             ledger: std::collections::HashMap::new(),
             next_recall_id: 1,
+            gateway: None,
+            last_recall_degraded: false,
         }
+    }
+
+    /// Attach a decision gateway. Omitting it keeps CRR-only recall: no
+    /// gateway call and no change to surfaced ordering.
+    #[must_use]
+    pub fn with_gateway(mut self, gateway: Arc<Gateway>) -> Self {
+        self.gateway = Some(gateway);
+        self
     }
 
     /// Whether the recall ledger is enabled — always on (parallel-safe by default).

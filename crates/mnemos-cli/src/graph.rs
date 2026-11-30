@@ -369,6 +369,7 @@ impl Cli {
                 let request = drop_node(id_i64).map_err(storage_error)?;
                 let _ = self.send(request).await?;
                 outcome.deleted = true;
+                mnemos_telemetry::global().incr("artifacts.forget", 1);
 
                 if opts.delete_bytes {
                     if refuse_bytes {

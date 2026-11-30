@@ -9,6 +9,7 @@ use crate::usage::usage;
 mod document;
 mod graph;
 mod memory;
+mod status;
 
 /// Print one compact JSON result for the graph-mutation commands.
 pub(crate) fn print_json<T: serde::Serialize>(value: &T) -> i32 {
@@ -151,7 +152,7 @@ pub(crate) async fn dispatch(command: Command) -> i32 {
             delete_bytes,
             force,
         } => graph::dispatch_forget(&cli, kind, id, hard, delete_bytes, force).await,
-        Command::Status => memory::dispatch_status(&cli, &config).await,
+        Command::Status => status::dispatch_status(&cli, &config).await,
         // `mnemos-mcp-server` returns `mnemos_core::Result`; `mnemos-mcp-tools`
         // returns `Result<_, rmcp::RmcpError>` — both map to a message + exit 1.
         Command::McpServer => match mnemos_mcp_server::run(cli).await {

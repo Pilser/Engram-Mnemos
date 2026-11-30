@@ -5,10 +5,33 @@
 //! cannot be built, `None` is returned and every ingest path falls back to its
 //! documented defaults — the engine keeps working, degraded.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use mnemos_core::DecisionsConfig;
-use mnemos_decision_gateway::{Gateway, SystemOneProvider};
+use mnemos_decision_gateway::{Gateway, GatewayStatus, SystemOneProvider};
+
+/// Weak handle to the daemon's live gateway, so `status` can read its cached
+/// counters without building a second gateway or pinging a provider.
+static ACTIVE_GATEWAY: OnceLock<Mutex<Option<Weak<Gateway>>>> = OnceLock::new();
+
+fn active_slot() -> &'static Mutex<Option<Weak<Gateway>>> {
+    ACTIVE_GATEWAY.get_or_init(|| Mutex::new(None))
+}
+
+/// Remember the gateway built for this process (called once at boot).
+pub(crate) fn register_gateway(gateway: &Arc<Gateway>) {
+    if let Ok(mut slot) = active_slot().lock() {
+        *slot = Some(Arc::downgrade(gateway));
+    }
+}
+
+/// Cached gateway status, or `None` when decisions are disabled/unavailable.
+#[must_use]
+pub(crate) fn active_gateway_status() -> Option<GatewayStatus> {
+    let guard = active_slot().lock().ok()?;
+    let weak = (*guard).clone()?;
+    weak.upgrade().map(|gateway| gateway.status())
+}
 
 /// Build the gateway, or `None` when decisions are disabled or misconfigured.
 ///
@@ -22,7 +45,11 @@ pub fn build_gateway(config: &DecisionsConfig) -> Option<Arc<Gateway>> {
     }
     match SystemOneProvider::from_config(config) {
         Ok(provider) => match Gateway::new(config, Box::new(provider)) {
-            Ok(gateway) => Some(Arc::new(gateway)),
+            Ok(gateway) => {
+                let gateway = Arc::new(gateway);
+                register_gateway(&gateway);
+                Some(gateway)
+            }
             Err(error) => {
                 warn(&error);
                 None

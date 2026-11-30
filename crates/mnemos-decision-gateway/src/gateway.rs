@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::Instant;
 
 use mnemos_core::DecisionsConfig;
@@ -7,13 +8,32 @@ use mnemos_core::DecisionsConfig;
 use crate::cache::{cache_key, DecisionCache};
 use crate::{Answer, DecisionProvider, DecisionRequest, GatewayError, Result};
 
+/// Cheap, non-blocking view of a gateway for `status` (no provider probe).
+#[derive(Debug, Clone)]
+pub struct GatewayStatus {
+    pub provider: String,
+    pub model: String,
+    pub transport: String,
+    pub cache_hits: u64,
+    pub cache_misses: u64,
+    /// True when the most recent provider call failed; agents branch on this.
+    pub degraded: bool,
+    /// One line naming the most recent failure, never a log or raw input.
+    pub last_error: Option<String>,
+    /// Decision kinds affected by that failure (empty when healthy).
+    pub degraded_kinds: Vec<String>,
+}
+
 /// Validates, checks the cache, calls the provider and stores the answers.
 pub struct Gateway {
     provider: Box<dyn DecisionProvider>,
     model: String,
+    transport: String,
     cache: Option<DecisionCache>,
     hits: AtomicU64,
     misses: AtomicU64,
+    last_error: Mutex<Option<String>>,
+    degraded_kinds: Mutex<Vec<String>>,
 }
 
 impl Gateway {
@@ -32,9 +52,12 @@ impl Gateway {
         Ok(Self {
             provider,
             model: config.model.clone(),
+            transport: transport_label(&config.base_url),
             cache,
             hits: AtomicU64::new(0),
             misses: AtomicU64::new(0),
+            last_error: Mutex::new(None),
+            degraded_kinds: Mutex::new(Vec::new()),
         })
     }
 
@@ -60,6 +83,7 @@ impl Gateway {
                     &format!("kind={} provider={}", req.kind, self.provider.id()),
                     elapsed_ms(started),
                 );
+                mnemos_telemetry::global().incr("decision.cache_hit", 1);
                 return Ok(answers);
             }
         }
@@ -75,6 +99,14 @@ impl Gateway {
                     &format!("kind={} provider={} failure={err}", req.kind, self.provider.id()),
                     elapsed_ms(started),
                 );
+                // Cached state for `status`: one short line, no raw input.
+                if let Ok(mut guard) = self.last_error.lock() {
+                    *guard = Some(brief_error(&err));
+                }
+                if let Ok(mut guard) = self.degraded_kinds.lock() {
+                    *guard = vec![req.kind.to_string()];
+                }
+                mnemos_telemetry::global().incr("decision.degraded", 1);
                 return Err(GatewayError::Degraded {
                     kinds: vec![req.kind],
                 });
@@ -102,6 +134,14 @@ impl Gateway {
             ),
             elapsed_ms(started),
         );
+        // A fresh provider answer clears the last cached degradation.
+        if let Ok(mut guard) = self.last_error.lock() {
+            *guard = None;
+        }
+        if let Ok(mut guard) = self.degraded_kinds.lock() {
+            *guard = Vec::new();
+        }
+        mnemos_telemetry::global().incr("decision.call", 1);
         Ok(answers)
     }
 
@@ -119,10 +159,85 @@ impl Gateway {
     pub fn cache_misses(&self) -> u64 {
         self.misses.load(Ordering::SeqCst)
     }
+
+    /// Cheap status snapshot. Reads atomics and in-memory state only — never
+    /// pings the provider, so `status` cannot block on a slow vendor.
+    #[must_use]
+    pub fn status(&self) -> GatewayStatus {
+        let last_error = self.last_error.lock().ok().and_then(|guard| guard.clone());
+        let degraded_kinds = self
+            .degraded_kinds
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default();
+        GatewayStatus {
+            provider: self.provider.id().to_string(),
+            model: self.model.clone(),
+            transport: self.transport.clone(),
+            cache_hits: self.cache_hits(),
+            cache_misses: self.cache_misses(),
+            degraded: last_error.is_some(),
+            last_error,
+            degraded_kinds,
+        }
+    }
 }
 
 fn elapsed_ms(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Endpoint label for status. Never includes credentials, query strings or
+/// question text — only scheme, host/port, or the local socket path.
+fn transport_label(base_url: &str) -> String {
+    let base = base_url.trim();
+    if base.is_empty() {
+        return "none".to_string();
+    }
+    if let Some(rest) = base
+        .strip_prefix("http+unix://")
+        .or_else(|| base.strip_prefix("unix:"))
+    {
+        let socket = rest.split('?').next().unwrap_or(rest).trim_end_matches('/');
+        return format!("unix:{socket}");
+    }
+    if base.starts_with("http://") || base.starts_with("https://") {
+        if let Ok(url) = reqwest::Url::parse(base) {
+            if let Some(host) = url.host_str() {
+                let host = host.to_string();
+                let authority = url.port_or_known_default().map_or_else(
+                    || host.clone(),
+                    |port| format!("{host}:{port}"),
+                );
+                return format!("{}://{authority}", url.scheme());
+            }
+        }
+        return "tcp".to_string();
+    }
+    "unknown".to_string()
+}
+
+/// One-line failure label for `status.last_error`. Provider response bodies
+/// are deliberately dropped: they are not stable and may echo input.
+fn brief_error(err: &GatewayError) -> String {
+    let text = match err {
+        GatewayError::Invalid(msg) => format!("invalid request: {msg}"),
+        GatewayError::Config(msg) => format!("config: {msg}"),
+        GatewayError::Http { provider, status, .. } => {
+            format!("provider {provider}: HTTP {status}")
+        }
+        GatewayError::Transport { provider, .. } => {
+            format!("provider {provider}: transport failure")
+        }
+        GatewayError::Wire { provider, .. } => format!("provider {provider}: wire failure"),
+        GatewayError::CircuitOpen { provider, .. } => {
+            format!("provider {provider}: circuit open")
+        }
+        GatewayError::Cache(_) => "decision cache failure".to_string(),
+        GatewayError::Degraded { .. } => "no provider answered".to_string(),
+        GatewayError::Internal(_) => "internal gateway failure".to_string(),
+    };
+    crate::systemone::truncate(text.lines().next().unwrap_or("gateway failure"), 160)
 }
 
 #[cfg(test)]
@@ -206,5 +321,53 @@ mod tests {
         assert!(gateway.decide(&invalid).await.is_err());
         assert_eq!(mock.calls(), 2, "validation must precede the provider call");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn status_reports_cache_counters_and_transport() {
+        let path = temp_cache_path("status");
+        let _ = std::fs::remove_file(&path);
+        let mut config = DecisionsConfig::default();
+        config.cache_path = path.to_string_lossy().into_owned();
+        config.model = "jev-test".to_string();
+        config.base_url = "unix:/run/wrap/llm.sock".to_string();
+
+        let mock = Arc::new(MockProvider::new("mock"));
+        mock.script(vec![answer("p", 0.9)]);
+        let gateway = Gateway::new(&config, Box::new(mock)).expect("gateway");
+        let req = request(vec![predicate("p")]);
+        let _ = gateway.decide(&req).await.expect("first");
+        let _ = gateway.decide(&req).await.expect("second");
+
+        let status = gateway.status();
+        assert_eq!(status.cache_hits, 1);
+        assert_eq!(status.cache_misses, 1);
+        assert!(!status.degraded);
+        assert!(status.last_error.is_none());
+        assert!(status.degraded_kinds.is_empty());
+        assert_eq!(status.provider, "mock");
+        assert_eq!(status.model, "jev-test");
+        assert_eq!(status.transport, "unix:/run/wrap/llm.sock");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn status_reports_degradation_on_provider_failure() {
+        let mut config = DecisionsConfig::default();
+        config.model = "jev-test".to_string();
+        // No cache, so every request goes to the provider; empty script fails.
+        let gateway = Gateway::new(&config, Box::new(MockProvider::new("down"))).expect("gateway");
+        let err = match gateway.decide(&request(vec![predicate("p")])).await {
+            Ok(_) => panic!("empty script must not invent answers"),
+            Err(err) => err,
+        };
+        assert!(matches!(err, GatewayError::Degraded { .. }));
+
+        let status = gateway.status();
+        assert!(status.degraded);
+        assert_eq!(status.degraded_kinds, vec!["domain_route"]);
+        let line = status.last_error.expect("last error");
+        assert!(!line.contains('\n'));
+        assert!(line.starts_with("provider down:"), "{line}");
     }
 }

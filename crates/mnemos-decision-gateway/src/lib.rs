@@ -22,7 +22,7 @@ mod types;
 
 pub use cache::{cache_key, to_hex};
 pub use error::{GatewayError, Result};
-pub use gateway::Gateway;
+pub use gateway::{Gateway, GatewayStatus};
 pub use mock::MockProvider;
 pub use systemone::{HttpResponse, HttpTransport, ProviderOptions, SystemOneProvider};
 pub use transport::{
