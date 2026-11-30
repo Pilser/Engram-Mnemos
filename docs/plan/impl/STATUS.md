@@ -63,6 +63,27 @@ unchanged, `ensure_indexes` creates all nine.
 
 ---
 
+## Post-WP fixes (found testing, not in any WP)
+
+| Fix | State | Notes |
+|---|---|---|
+| Helix index creation is async | done | `ensure_indexes` returned on `accepted`, so every test raced its own index build and failures rotated between C1/C3/C5/C6 by CPU scheduling. Now polls `get_index_operation` until `succeeded`. Four successive lock designs were deleted as a consequence — `InMemory` mints a fresh identity per open, so per-test stores were always isolated. `test-all` `46359491363`. |
+| WP-12 `attach`/`find` unreachable | done | `ArtifactRegistry` was constructed only in a test, so register/find existed and no surface could reach them. Now wired through `Cli`, `/cli`, HTTP mirror and MCP. `46361595043`: 318 passed. |
+| Shell had no `feed`/`domain`/`attach`/`find` | done | All four existed in `Cli`, `/cli` and MCP but not in the terminal binary. `46371781481`: 339 passed. |
+| CLI client ignored `MNEMOS_SOCKET` | done | `try_daemon` hardcoded `http://host:port`, so a socket-only daemon made every command print "daemon is not running". Reuses the gateway's unix transport; no second socket client. |
+
+Still open from this pass:
+
+| Gap | Why |
+|---|---|
+| `MNEMOS_DECISION_CONFIG` registry | the field is read and **never used**; only the env-only single-provider path works |
+| `GET /v1/models` | not needed at runtime — it only discovers model aliases for config |
+| `attach --bytes/--link-url/--link-path` | HTTP/MCP only, no shell flag |
+| `consolidate --aggressive` | the client hardcodes `true` |
+| Inbound `X-Engram-Instance` | not checked; the spec makes the socket path the identity authority, so this is by design |
+
+---
+
 ## Refactors (not WPs, but they gate later work)
 
 | Item | State |
