@@ -187,6 +187,14 @@ gateway list (agentgateway / TrueFoundry / OpenRouter aliases) was asserted with
 source. Planning against it would mean implementing an adapter for an envelope that no
 endpoint accepts.
 
+**Correction, verified 2026-11-30.** `/v1/decisions` *does* exist at some providers:
+`https://api.inceptionlabs.ai/v1/decisions` answers 200 with the System One envelope
+(`{model, answers, usage}`), and so does `/v1/systemone` on the same host. So the
+*path* is not universal, and a hardcoded `{base}/v1/systemone` breaks on a base that
+already carries one — which is why the URL is now derived from the configured base
+(`SystemOneProvider` URL builder) rather than appended blindly. The statement above
+stands for `api.openai.com` only.
+
 The **only** format verified against a live spec is System One. From the vendored
 `__vendors/typesafe-docs/openapi.json`:
 
