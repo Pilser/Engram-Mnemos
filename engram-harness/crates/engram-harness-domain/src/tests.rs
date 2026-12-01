@@ -96,7 +96,8 @@ fn t1_rejects_every_invalid_id_form() {
 #[test]
 fn t2_accepts_dashless_uuid_byte_identical() {
     // invariant: I-1
-    let generated = Uuid::new_v4().simple();
+    // `Simple` derefs to `str` but has no `as_str`; build the canonical form once.
+    let generated = Uuid::new_v4().simple().to_string();
     for raw in [DASHLESS_UUID, generated.as_str()] {
         let parsed = validate_external_id(raw).expect("dashless uuid is valid");
         assert_eq!(parsed.as_str(), raw);
