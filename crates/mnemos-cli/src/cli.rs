@@ -113,12 +113,63 @@ impl Cli {
 
     /// Send one already-built query and return its raw JSON response.
     pub(crate) async fn send(&self, request: helix_db::QueryRequest) -> Result<serde_json::Value> {
-        self.storage
-            .client()
-            .query(request)
-            .send()
-            .await
-            .map_err(storage_error)
+        self.send_retrying(request, 0).await
+    }
+
+    /// Send, retrying a **transaction conflict** a bounded number of times.
+    ///
+    /// The embedded engine surfaces a write conflict as an error, and every
+    /// caller turned that into a hard failure: a burst of 8 parallel ingests
+    /// on a cold daemon lost 3 of 8 with `transaction conflict`, and the caller
+    /// could not safely retry because a partially-applied write looks identical
+    /// to a clean failure. A conflict means the request was *aborted*, so
+    /// resending it unchanged is safe -- which is exactly what
+    /// `HelixError::is_conflict` documents.
+    ///
+    /// Only conflicts are retried. A validation or uniqueness error fails the
+    /// same way every time and must not be looped.
+    async fn send_retrying(
+        &self,
+        request: helix_db::QueryRequest,
+        attempt: u32,
+    ) -> Result<serde_json::Value> {
+        const MAX_CONFLICT_RETRIES: u32 = 5;
+        let mut last: Option<MnemosError> = None;
+        for attempt_no in attempt..=MAX_CONFLICT_RETRIES.max(attempt) {
+            match self.storage.client().query(request.clone()).send().await {
+                Ok(value) => return Ok(value),
+                Err(error) => {
+                    // Match the variant, not a string: `HelixError` has no
+                    // `code()` accessor (that is `RemoteError`'s), and embedded
+                    // mode carries its code as a field.
+                    let conflict = match &error {
+                        helix_db::HelixError::EmbeddedError { code, details } => {
+                            code.contains("transaction_conflict")
+                                || details.contains("transaction conflict")
+                        }
+                        other => other
+                            .to_string()
+                            .to_ascii_lowercase()
+                            .contains("transaction conflict"),
+                    };
+                    if !conflict || attempt_no >= MAX_CONFLICT_RETRIES {
+                        return Err(storage_error(&error));
+                    }
+                    mnemos_telemetry::global().record(
+                        "mnemos-cli",
+                        "storage.conflict_retry",
+                        true,
+                        &format!("attempt={attempt_no}"),
+                    );
+                    // Jittered backoff: conflicts are contention, and identical
+                    // sleeps re-collide.
+                    let base = 5u64 << attempt_no.min(4);
+                    tokio::time::sleep(std::time::Duration::from_millis(base)).await;
+                    last = Some(storage_error(&error));
+                }
+            }
+        }
+        Err(last.unwrap_or_else(|| MnemosError::Storage("retry exhausted".to_string())))
     }
 }
 

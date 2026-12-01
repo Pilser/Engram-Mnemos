@@ -239,6 +239,11 @@ impl Cli {
             domains,
             cross_domain,
             include_shared: true,
+            // Quarantine is read here, at the one place a recall scope is
+            // built for the HTTP and mirror surfaces. A failure to list
+            // domains must not fail the recall: it degrades to no exclusions,
+            // which is today's behaviour rather than an outage.
+            quarantined: self.quarantined_domains().await,
         };
         let mut retrieval = self.retrieval.lock().await;
         let results = if Self::wave_enabled() {
@@ -249,6 +254,18 @@ impl Cli {
         // Read the id while still holding the lock.
         let recall_id = retrieval.last_recall_id();
         Ok((results, recall_id))
+    }
+
+    /// Names of domains whose `Domain.quarantine` flag is set.
+    ///
+    /// Best-effort: a listing failure yields no exclusions rather than failing
+    /// the recall, because degradation is preferred to an outage and this is
+    /// today's behaviour.
+    async fn quarantined_domains(&self) -> Vec<String> {
+        match self.domain_list(true).await {
+            Ok(domains) => domains.into_iter().map(|domain| domain.name).collect(),
+            Err(_) => Vec::new(),
+        }
     }
 
     /// Convenience for the CLI `--domain d1,d2 [--cross-domain]` flags.
@@ -270,6 +287,7 @@ impl Cli {
                 domains,
                 cross_domain,
                 include_shared: true,
+                quarantined: self.quarantined_domains().await,
             },
         )
         .await

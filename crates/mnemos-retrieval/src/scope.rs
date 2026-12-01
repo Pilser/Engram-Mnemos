@@ -11,6 +11,14 @@ pub struct RecallScope {
     pub cross_domain: bool,
     /// Include reserved `shared` (default true).
     pub include_shared: bool,
+    /// Domains whose `Domain.quarantine` is set.
+    ///
+    /// `Domain.quarantine` was stored and displayed but never read, so a
+    /// quarantined domain's memories came back from recall and `find` exactly
+    /// as before. Per the architecture doc it means "excluded from default
+    /// recall/find" — naming the domain explicitly is an opt-in, so the
+    /// exclusion only applies when the caller did not request it.
+    pub quarantined: Vec<String>,
 }
 
 impl Default for RecallScope {
@@ -19,7 +27,16 @@ impl Default for RecallScope {
             domains: Vec::new(),
             cross_domain: false,
             include_shared: true,
+            quarantined: Vec::new(),
         }
+    }
+}
+
+impl RecallScope {
+    /// Whether a domain's quarantine may be bypassed: the caller asked for it
+    /// by name, or bridged every domain.
+    fn explicit(&self, domain: &str) -> bool {
+        self.cross_domain || self.domains.iter().any(|d| d == domain)
     }
 }
 
@@ -28,6 +45,9 @@ impl Default for RecallScope {
 #[must_use]
 pub fn in_scope(candidate_domain: Option<&str>, scope: &RecallScope) -> bool {
     let d = candidate_domain.unwrap_or(mnemos_core::DOMAIN_SHARED);
+    if scope.quarantined.iter().any(|q| q == d) && !scope.explicit(d) {
+        return false;
+    }
     if scope.cross_domain {
         return true;
     }
