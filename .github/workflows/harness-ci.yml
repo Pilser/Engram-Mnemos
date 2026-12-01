@@ -1,0 +1,172 @@
+name: harness-ci
+
+# CI for the second workspace. `engram-harness/` has its own `[workspace]`, so the
+# root `ci.yml`'s `cargo check --workspace` does not reach it — cargo stops at the
+# nearest workspace manifest. This file is the mirror image of `ci.yml`, scoped to
+# that directory.
+#
+# Trigger style is deliberately identical to `ci.yml`:
+#   push / PR        → one gate: cargo check, whole harness workspace, all targets
+#   workflow_dispatch → exactly one command, chosen by `task`
+
+on:
+  push:
+    branches: [main, master]
+    # Do not rebuild the harness when only Engram changed. Shared inputs
+    # (toolchain pin, linker config) are listed so a change there still runs.
+    paths:
+      - 'engram-harness/**'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/harness-ci.yml'
+  pull_request:
+    paths:
+      - 'engram-harness/**'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/harness-ci.yml'
+  workflow_dispatch:
+    inputs:
+      task:
+        description: 'Which cargo command to run. Only this one runs.'
+        required: true
+        default: check
+        type: choice
+        options:
+          - check
+          - test
+          - test-all
+          - clippy
+          - release
+      crate:
+        description: 'Crate for task=check or task=test (e.g. engram-harness-domain). Required for test.'
+        required: false
+        default: ''
+        type: string
+
+# Cancel superseded runs on the same ref.
+concurrency:
+  group: harness-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Same reason as `ci.yml`: debug-build async futures are deep enough to
+  # exhaust the default 2 MB test stack.
+  RUST_MIN_STACK: "8388608"
+  SCCACHE_GHA_ENABLED: "true"
+  RUSTC_WRAPPER: sccache
+
+defaults:
+  run:
+    # Every cargo invocation runs inside the second workspace. Cargo still finds
+    # the repo-root `.cargo/config.toml` (it searches ancestors), so the linker
+    # pin applies here too.
+    working-directory: engram-harness
+
+jobs:
+  ci:
+    # Pinned for the same glibc reason as `ci.yml`. Do not change to
+    # `ubuntu-latest`; the release artifact would link against a glibc newer
+    # than the hosts that run it.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+
+      - name: Install sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+
+      # `.cargo/config.toml` pins linker=clang with -fuse-ld=wild. `rustc` hands
+      # `-fuse-ld=wild` to clang, which then looks for `ld.wild` on PATH, so both
+      # pieces must exist or the first build script fails to link. Identical to
+      # the step in `ci.yml`; do not "simplify" it to an install-only step.
+      - name: Install wild linker
+        env:
+          WILD_VERSION: "0.11.0"
+        run: |
+          set -euo pipefail
+
+          if ! command -v clang >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq clang
+          fi
+          clang --version | head -1
+
+          url="https://github.com/wild-linker/wild/releases/download/${WILD_VERSION}/wild-linker-${WILD_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          curl -sSfL "$url" | tar xz -C /tmp
+          sudo install -m755 "/tmp/wild-linker-${WILD_VERSION}-x86_64-unknown-linux-gnu/wild" /usr/local/bin/wild
+          sudo ln -sf /usr/local/bin/wild /usr/local/bin/ld.wild
+          wild --version
+          command -v ld.wild
+
+          # Verify the mechanism the config relies on, not just that the binary
+          # exists: clang must resolve -fuse-ld=wild and produce a runnable exe.
+          tmp="$(mktemp -d)"
+          printf 'int main(void){return 0;}' > "$tmp/t.c"
+          clang -fuse-ld=wild "$tmp/t.c" -o "$tmp/t"
+          "$tmp/t"
+          echo "linker smoke test OK"
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "engram-harness -> target"
+          shared-key: "harness-ci"
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' }}
+
+      # ── Push / PR: the one gate. Full harness workspace, all targets. ──────
+      - name: cargo check (workspace)
+        if: github.event_name != 'workflow_dispatch'
+        run: cargo check --workspace --all-targets
+
+      # ── Dispatch: exactly one of the five, chosen by `task`. ───────────────
+      - name: cargo check (crate)
+        if: github.event_name == 'workflow_dispatch' && inputs.task == 'check'
+        env:
+          CRATE: ${{ inputs.crate }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CRATE" ]; then
+            echo "task=check with no crate — checking the workspace"
+            cargo check --workspace --all-targets
+          else
+            cargo check -p "$CRATE" --all-targets
+          fi
+
+      - name: cargo test (crate)
+        if: github.event_name == 'workflow_dispatch' && inputs.task == 'test'
+        env:
+          CRATE: ${{ inputs.crate }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CRATE" ]; then
+            echo "::error::task=test needs a crate. Pass -f crate=<name>."
+            exit 1
+          fi
+          cargo test -p "$CRATE" --lib
+
+      # The full suite. On demand only — it is the first thing that executes code.
+      - name: cargo test (workspace)
+        if: github.event_name == 'workflow_dispatch' && inputs.task == 'test-all'
+        run: cargo test --workspace
+
+      - name: cargo clippy (workspace)
+        if: github.event_name == 'workflow_dispatch' && inputs.task == 'clippy'
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: cargo build (release)
+        if: github.event_name == 'workflow_dispatch' && inputs.task == 'release'
+        run: cargo build -p engram-harness-app --release
+
+      - name: Upload harness binary
+        if: github.event_name == 'workflow_dispatch' && inputs.task == 'release'
+        uses: actions/upload-artifact@v4
+        with:
+          name: engram-harness-linux-x86_64
+          path: engram-harness/target/release/engram-harness
+          retention-days: 14
+          if-no-files-found: error

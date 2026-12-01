@@ -2,6 +2,56 @@
 
 How to build and verify this repo.
 
+## Two workspaces, one repo
+
+This repository holds **two independent cargo workspaces** and **one git history**. Read this
+before anything else, because most rules below apply to both and a few are per-workspace.
+
+| Workspace | Root | Crates | CI file |
+|---|---|---|---|
+| **Engram** | `/` (`Cargo.toml`) | `crates/mnemos-*` | `.github/workflows/ci.yml` |
+| **Engram Harness** | `engram-harness/` (`engram-harness/Cargo.toml`) | `crates/engram-harness-*` | `.github/workflows/harness-ci.yml` |
+
+```text
+Engram-Mnemos/                    ← one git repo, one history
+├── Cargo.toml                    ← workspace 1 (Engram)
+├── crates/mnemos-*/              ←    its crates
+├── engram-harness/
+│   ├── Cargo.toml                ← workspace 2 (Harness)
+│   ├── AGENTS.md                 ←    its own, more specific build rules
+│   ├── crates/engram-harness-*/
+│   ├── deploy/
+│   └── docs/
+└── .github/workflows/            ← ci.yml + harness-ci.yml
+```
+
+**Cargo stops at the nearest workspace manifest.** A root `cargo check --workspace` builds
+Engram only; it does **not** descend into `engram-harness/`. That is why there are two CI
+workflows, and why a green root check says nothing about the harness.
+
+> **Current state:** the harness workspace exists and `WP-H01` (domain) has landed.
+> `harness-ci.yml` compiles it on every push that touches `engram-harness/**`.
+
+### What applies to both
+
+Everything below — CI-only builds, subagent rules, the 500-line limit, the linker pin, the
+before-done checklist. The rules are shared; only the commands and file paths differ.
+
+### What is per-workspace
+
+| | Engram | Harness |
+|---|---|---|
+| Change a crate | root `Cargo.toml` | `engram-harness/Cargo.toml` |
+| Dispatch CI | `gh workflow run ci.yml` | `gh workflow run harness-ci.yml` |
+| Release target | `-p mnemos-app` → `target/release/engram` | `-p engram-harness-app` → `engram-harness/target/release/engram-harness` |
+| Local rules file | this file | `engram-harness/AGENTS.md` (read it when working there) |
+
+`engram-harness/` is tracked in this repo by explicit `.gitignore` whitelist entries.
+`target/`, `deploy/bin/`, `deploy/.env`, `harness.db*`, `*.sock`, and `instances/` are excluded.
+
+A change that touches both workspaces needs **both** diagrams/tables updated — the two are
+independent binaries and neither may assume the other's version.
+
 ## Build: CI only
 
 **Do not run any cargo command locally.** Not `check`, not `build`, not `test`, not `clippy`.
@@ -13,19 +63,36 @@ code, do not compile it.
 
 ## What CI runs
 
-`.github/workflows/ci.yml`.
+Two workflows, one per workspace. Neither runs the other's tests.
+
+| Workflow | Workspace | Gate on push / PR |
+|---|---|---|
+| `.github/workflows/ci.yml` | Engram | `cargo check --workspace --all-targets` |
+| `.github/workflows/harness-ci.yml` | Harness | same command, `working-directory: engram-harness` |
+
+`harness-ci.yml` is path-filtered to `engram-harness/**`, `rust-toolchain.toml`, and itself, so
+an Engram-only push does not rebuild it.
 
 **On push / PR:** one gate — `cargo check --workspace --all-targets`.
 
 **On dispatch:** exactly one command, chosen by `task`. Nothing else runs.
 
 ```sh
+# Engram
 gh workflow run ci.yml -f task=check                      # whole workspace
 gh workflow run ci.yml -f task=check   -f crate=mnemos-core
 gh workflow run ci.yml -f task=test    -f crate=mnemos-core
 gh workflow run ci.yml -f task=test-all           # every test in the workspace
 gh workflow run ci.yml -f task=clippy
 gh workflow run ci.yml -f task=release
+
+# Harness — identical task names, different crate names
+gh workflow run harness-ci.yml -f task=check
+gh workflow run harness-ci.yml -f task=check -f crate=engram-harness-domain
+gh workflow run harness-ci.yml -f task=test  -f crate=engram-harness-domain
+gh workflow run harness-ci.yml -f task=test-all
+gh workflow run harness-ci.yml -f task=clippy
+gh workflow run harness-ci.yml -f task=release
 ```
 
 `task=test` requires `crate`. That is deliberate: the workspace suite is too slow to run
@@ -41,8 +108,10 @@ gh run watch <id> --exit-status          # blocks, reports on completion
 gh run view <id> --log | grep -E "^error|test result"
 ```
 
-Do not start another run while one is in flight on the same ref — the concurrency group
-cancels the older one.
+Swap `ci.yml` for `harness-ci.yml` for the harness workspace. The two share a `concurrency`
+group per ref (`harness-ci-<ref>` for the harness), so do not start another run of the *same*
+workflow while one is in flight — it cancels the older one. The two workflows do not cancel
+each other.
 
 ## Subagents
 
@@ -97,15 +166,24 @@ defer it: the next agent will add to the biggest file, because that is where it 
 
 ## Adding a crate
 
-1. Add it to `members` in the root `Cargo.toml`.
-2. Add it to `[workspace.dependencies]`.
+A crate belongs to exactly one workspace. Add it to that workspace's manifest only.
+
+1. Add it to `members` in the root `Cargo.toml` (**Engram**) or
+   `engram-harness/Cargo.toml` (**Harness**) — never both.
+2. Add it to that workspace's `[workspace.dependencies]`.
 3. Use `version.workspace`, `edition.workspace`, `license.workspace`.
 4. Add `[lints] workspace = true`.
 
+A harness crate must **not** depend on a `mnemos-*` crate: the two workspaces build
+independently, and Engram must never be a build prerequisite for the harness. The coupling is
+the socket and the env contract, not the crate graph.
+
 ## Linker
 
-`.cargo/config.toml` pins `linker = "clang"` with `-fuse-ld=wild`. CI installs both. If you
-ever do need a real local build, both must be on PATH:
+`.cargo/config.toml` at the **repo root** pins `linker = "clang"` with `-fuse-ld=wild`. It
+applies to both workspaces: cargo searches ancestor directories, so a build inside
+`engram-harness/` finds the same config. CI installs both. If you ever do need a real local
+build, both must be on PATH:
 
 - `clang` — the driver (apt package `clang`)
 - `wild` **and** `ld.wild` — install the prebuilt release tarball into `~/.cargo/bin`; no
@@ -197,9 +275,12 @@ suspecting concurrency. Read the upstream contract tests: they show the intended
 
 Main agent:
 
-- [ ] CI `task=check` green on the commit
+- [ ] CI `task=check` green on the commit — **the workflow for the workspaces you touched**
+      (`ci.yml` for Engram, `harness-ci.yml` for the harness; both, if the change spans them)
 - [ ] CI `task=test` green for each crate the change touched
-- [ ] `.env.example` updated for any new env var
+- [ ] `.env.example` updated for any new env var — `deploy/.env.example` for Engram,
+      `engram-harness/deploy/.env.example` for the harness
+- [ ] a change that touches both workspaces has both CI runs green, not just one
 
 Subagent: report files changed + owning crates. Do not tick these boxes.
 
@@ -208,3 +289,16 @@ Subagent: report files changed + owning crates. Do not tick these boxes.
 Behaviour and design live in `docs/`. The build plan is `docs/plan/impl/` — `impl/README.md`
 for the wave map, `impl/STATUS.md` for what is actually done. Your own `WP-*.md` is the only
 WP doc you need.
+
+The harness plan is separate and lives inside its workspace, not under `docs/`:
+
+```text
+engram-harness/docs/README.md              what the harness is, and is not
+engram-harness/docs/BUILD-ORDER.md         waves, agent slots, stop conditions
+engram-harness/docs/contracts/*.md         external id, data root, env split, portal API
+engram-harness/docs/impl/README.md         WP map (WP-H01 … WP-H07) and invariants I-1…I-10
+engram-harness/docs/impl/STATUS.md         live ledger
+```
+
+`docs/plan/wrapper/` is the **vision** the harness plan supersedes. It is kept for history; do
+not implement from it.

@@ -13,6 +13,7 @@
 !.github/
 !.github/workflows/
 !.github/workflows/ci.yml
+!.github/workflows/harness-ci.yml
 !crates/
 !crates/**
 !tests/
@@ -37,6 +38,22 @@ deploy/.env
 !.opencode/
 !.opencode/**
 !LICENSE
+
+# ── engram-harness — separate workspace ──
+# Source is tracked; build output is not. `deploy/` is tracked but the locally
+# filled secrets file and the built binary inside it are not.
+!engram-harness/
+!engram-harness/**
+engram-harness/target/
+engram-harness/**/target/
+engram-harness/deploy/.env
+engram-harness/deploy/bin/
+engram-harness/deploy/engram-harness
+# Runtime state: the registry DB, provider socket, and per-instance data roots.
+engram-harness/harness.db
+engram-harness/harness.db-*
+engram-harness/*.sock
+engram-harness/instances/
 
 # Still ignore common unwanted files even in tracked directories
 **/.DS_Store
