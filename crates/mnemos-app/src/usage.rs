@@ -56,7 +56,6 @@ pub(crate) fn usage_all() -> &'static str {
       \x20 setup                               create Engram vector index (dim from env EMBEDDING_DIM)\n\
       \x20 stats                               print memory stats as JSON\n\
       \x20 status                              check embedding + LLM reachability, memory stats, and learning state (model seed|local, feedback reward_events, alpha, shadow|active)\n\
-      \x20 train-reranker                      batch-train the learned reranker from the feedback log (operator; optional — online learning is automatic)\n\
       \x20 mcp-server                           serve the full MCP server over stdio\n\
       \x20 mcp-tools                            serve the MCP tool subset over stdio\n\
       \x20 serve (daemon, up)                   persistent daemon: HTTP /mcp*, /cli, /health, /telemetry* + background tasks (stays in terminal)\n\

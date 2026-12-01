@@ -114,6 +114,58 @@ impl OpenAiCompatibleProvider {
             body["response_format"] = serde_json::json!({"type": "json_object"});
         }
         let out = self.send_and_extract(Self::chat_path(), &body).await;
+        // Record the model and the prompt's *shape* (roles and lengths), not its
+        // text: the prompt carries memory content, and telemetry is a file that
+        // gets read and shared. Shape is enough to tell a truncated prompt from
+        // a wrong one, and the reply's length is enough to tell "answered" from
+        // "returned an empty string".
+        {
+            use std::collections::HashMap;
+            let mut meta: HashMap<String, String> = HashMap::new();
+            meta.insert("model_requested".to_string(), self.model.clone());
+            meta.insert("json_mode".to_string(), json_mode.to_string());
+            if let Some(items) = body.get("messages").and_then(serde_json::Value::as_array) {
+                let shape: Vec<String> = items
+                    .iter()
+                    .map(|message| {
+                        let role = message
+                            .get("role")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("?");
+                        let len = message
+                            .get("content")
+                            .and_then(serde_json::Value::as_str)
+                            .map_or(0, str::len);
+                        format!("{role}:{len}")
+                    })
+                    .collect();
+                meta.insert("messages".to_string(), shape.join(","));
+            }
+            match &out {
+                Ok(reply) => {
+                    meta.insert("reply_chars".to_string(), reply.len().to_string());
+                    // A reply that is only whitespace parses as empty downstream
+                    // and looks like a provider returning nothing.
+                    meta.insert(
+                        "reply_empty".to_string(),
+                        reply.trim().is_empty().to_string(),
+                    );
+                }
+                Err(_) => {}
+            }
+            mnemos_telemetry::global().record_with_meta(
+                "mnemos-llm-openai",
+                "llm.trace",
+                out.is_ok(),
+                &out.as_ref().map_or_else(
+                    |error| error.to_string(),
+                    |reply| format!("{} chars", reply.len()),
+                ),
+                elapsed_ms(start),
+                "",
+                meta,
+            );
+        }
         mnemos_telemetry::global().record_with_latency(
             "mnemos-llm-openai",
             if json_mode { "llm.chat_json" } else { "llm.chat" },

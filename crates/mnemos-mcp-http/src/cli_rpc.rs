@@ -14,7 +14,6 @@ use crate::{
     },
     request::{get_bool, get_f64, get_f64_vec, get_str, get_u64},
     response::{json_response, HttpBody},
-    serve::learning_summary,
     CLI_RPC_PATH, HEALTH_PATH,
 };
 
@@ -235,17 +234,6 @@ pub(crate) async fn execute_cli_value(
                 .map(|s| serde_json::json!({"dimension": dimension, "message": s}))
                 .map_err(|e| (500, e.to_string()))
         }
-        "train-reranker" => {
-            let log_path = std::env::var("MNEMOS_FEEDBACK_LOG")
-                .ok()
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "./data/helix/feedback.jsonl".to_string());
-            let model_path = std::env::var("MNEMOS_RERANKER_MODEL")
-                .ok()
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "./data/helix/reranker.json".to_string());
-            mnemos_reranker::train_from_log(&log_path, &model_path).map_err(|e| (400, e))
-        }
         "link" => {
             let args = parse_link(req)?;
             cli.link(args.from, args.to, &args.label, &args.caption, args.ord)
@@ -396,7 +384,7 @@ pub(crate) async fn execute_cli_value(
         other => Err((
             400,
             format!(
-                "unknown command {other:?} (ingest|recall|reward|consolidate|setup|stats|status|train-reranker|link|unlink|links|update|forget|document|domain|feed|attach|find)"
+                "unknown command {other:?} (ingest|recall|reward|consolidate|setup|stats|status|link|unlink|links|update|forget|document|domain|feed|attach|find)"
             ),
         )),
     }

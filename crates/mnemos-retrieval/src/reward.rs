@@ -28,9 +28,6 @@ impl RetrievalPipeline {
         let targets = self.last_engram_ids.clone();
         let context = self.last_query_embedding.clone();
         self.apply_engram_reward(&targets, reward, &context).await;
-        // Online reranker fine-tuning (works even in shadow).
-        let features = self.last_features.clone();
-        self.online_reranker_update(&features, reward);
         Self::log_feedback(&serde_json::json!({
             "kind": "reward",
             "recall_id": self.last_recall_id(),
@@ -130,8 +127,6 @@ impl RetrievalPipeline {
         // gated by that recall's own query context.
         self.apply_engram_reward(&entry.engram_ids, score, &entry.query_embedding)
             .await;
-        // Online reranker fine-tuning on this recall's feature vectors.
-        self.online_reranker_update(&entry.features, score);
         Self::log_feedback(&serde_json::json!({
             "kind": "reward",
             "recall_id": recall_id,

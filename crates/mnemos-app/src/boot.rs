@@ -360,11 +360,35 @@ pub(crate) async fn serve_forever(config: &MnemosConfig) -> i32 {
     }
     // Protocol tools are built per transport inside `serve_listeners`; all
     // of them share the single Cli/storage handles opened above.
-    match crate::serve_loop::serve_listeners(listeners, cli, config, storage).await {
-        Ok(()) => 0,
-        Err(error) => {
+    //
+    // A container supervisor stops this process with SIGTERM and then SIGKILL.
+    // With no handler the embedded writer is torn down mid-flight and the
+    // unix socket file is left behind, so the next `bind_unix` finds a stale
+    // path. Closing storage and unlinking the socket here makes `docker stop`
+    // a clean shutdown instead of a hard kill.
+    // Protocol tools are built per transport inside `serve_listeners`; all of
+    // them share the single Cli/storage handles opened above.
+    //
+    // A container supervisor stops this process with SIGTERM then SIGKILL.
+    // Without a handler the embedded writer is torn down mid-flight and the
+    // unix socket stays on disk, so the next `bind_unix` finds a stale path.
+    let storage_for_close = storage.clone();
+    let served = crate::shutdown::serve_until_signal(
+        crate::serve_loop::serve_listeners(listeners, cli, config, storage),
+        &storage_for_close,
+        config,
+    )
+    .await;
+    match served {
+        Some(Ok(())) => 0,
+        Some(Err(error)) => {
             eprintln!("engram: error: serve failed: {error}");
             1
+        }
+        None => {
+            crate::shutdown::close_storage(&storage_for_close).await;
+            eprintln!("engram: stopped");
+            0
         }
     }
 }
@@ -458,41 +482,4 @@ pub(crate) async fn build_cli(config: &MnemosConfig, storage: Storage) -> Result
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn stamp_state_covers_all_five_cases() {
-        let dim = 384;
-        assert_eq!(stamp_state(None, dim), StampState::Fresh);
-        assert_eq!(stamp_state(Some("not json"), dim), StampState::Fresh);
-        assert_eq!(
-            stamp_state(Some(r#"{"version":2,"dim":384,"at":"2026-01-01T00:00:00Z"}"#), dim),
-            StampState::Current
-        );
-        assert_eq!(
-            stamp_state(Some(r#"{"version":1,"dim":384}"#), dim),
-            StampState::Upgrade
-        );
-        assert_eq!(
-            stamp_state(Some(r#"{"version":2,"dim":1536}"#), dim),
-            StampState::DimMismatch {
-                stored: 1536,
-                configured: 384,
-            }
-        );
-    }
-
-    #[test]
-    fn stamp_state_refuses_dim_mismatch_before_upgrade() {
-        assert_eq!(
-            stamp_state(Some(r#"{"version":1,"dim":1536}"#), 384),
-            StampState::DimMismatch {
-                stored: 1536,
-                configured: 384,
-            }
-        );
-        // A stamp with no dim/version fields is treated as unparseable.
-        assert_eq!(stamp_state(Some("{}"), 384), StampState::Fresh);
-    }
-}
+mod tests;

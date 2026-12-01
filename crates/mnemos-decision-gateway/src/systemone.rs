@@ -172,6 +172,11 @@ impl DecisionProvider for SystemOneProvider {
         };
         let outcome = self.send_with_retries(&url, bearer, &body, req).await;
         let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        // Record what was asked and what came back, so a decision that silently
+        // drifts (a question the model stops answering the way it used to) is
+        // visible in the JSONL sink rather than inferred from a ranking change.
+        // Names, probabilities and the model that answered -- never state text.
+        record_decision_trace(&self.options, req, &body, &outcome, elapsed_ms);
         match &outcome {
             Ok((answers, usage)) => {
                 self.record_success();
@@ -411,3 +416,7 @@ pub(crate) fn truncate(text: &str, limit: usize) -> String {    if text.chars().
 
 #[cfg(test)]
 mod tests;
+
+mod trace;
+
+use trace::record_decision_trace;

@@ -182,7 +182,6 @@ pub(crate) async fn dispatch(command: Command) -> i32 {
         | Command::Find { .. }
         | Command::Help
         | Command::HelpAll
-        | Command::TrainReranker
         | Command::Invalid {
             ..
         } => {

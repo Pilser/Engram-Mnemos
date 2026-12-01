@@ -142,8 +142,6 @@ pub(crate) enum Command {
     Stats,
     /// `status` — check embedding and LLM reachability + stats.
     Status,
-    /// `train-reranker` — train the learned reranker from the feedback log.
-    TrainReranker,
     /// `mcp-server` — serve the full MCP server over stdio.
     McpServer,
     /// `mcp-tools` — serve the MCP tool subset over stdio.

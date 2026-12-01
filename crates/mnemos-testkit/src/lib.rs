@@ -1,3 +1,8 @@
+// `test_store` builds the whole pipeline inside one async fn; without a raised
+// limit the layout query overflows while type-checking it. Same attribute the
+// binary and two other crates already carry.
+#![recursion_limit = "256"]
+
 //! `mnemos-testkit`: hermetic fixtures for the invariant suite.
 //!
 //! Every helper opens a private in-memory store with **all** production

@@ -27,7 +27,6 @@ members = [
     "crates/mnemos-mcp-protocol",
     "crates/mnemos-mcp-http",
     "crates/mnemos-mitosis",
-    "crates/mnemos-reranker",
     "crates/mnemos-artifacts",
     "crates/mnemos-decision-gateway",
     "crates/mnemos-testkit",
@@ -72,7 +71,6 @@ mnemos-contradiction = { path = "crates/mnemos-contradiction" }
 mnemos-mcp-protocol = { path = "crates/mnemos-mcp-protocol" }
 mnemos-mcp-http = { path = "crates/mnemos-mcp-http" }
 mnemos-mitosis = { path = "crates/mnemos-mitosis" }
-mnemos-reranker = { path = "crates/mnemos-reranker" }
 mnemos-artifacts = { path = "crates/mnemos-artifacts" }
 mnemos-decision-gateway = { path = "crates/mnemos-decision-gateway" }
 mnemos-testkit = { path = "crates/mnemos-testkit" }

@@ -56,7 +56,6 @@ pub(crate) fn parse_args(argv: &[String]) -> Command {
         "mcp-tools" => Command::McpTools,
         "serve" | "daemon" | "up" => Command::Serve,
         "status" => Command::Status,
-        "train-reranker" | "train_reranker" => Command::TrainReranker,
         "help" | "--help" | "-h" => Command::Help,
         "help-all" | "--help-all" => Command::HelpAll,
         other => Command::Invalid {

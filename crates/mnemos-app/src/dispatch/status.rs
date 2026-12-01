@@ -159,7 +159,6 @@ pub(crate) fn status_value(
         "storage": storage_json,
         "embedding": embedding,
         "llm": llm,
-        "learning": learning_status(),
         "decisions": decisions,
         // One aggregate an agent can read without understanding five crates'
         // op names: was each provider exercised, did it work, how slow was it.
@@ -245,60 +244,6 @@ fn decisions_status(config: &MnemosConfig) -> Value {
 }
 
 
-/// Learning-state summary for the `status` command (agent-visible).
-///
-/// Reports how much feedback has accumulated, whether the model is the shipped
-/// seed or a locally-trained one, and the currently resolved blend alpha, so an
-/// agent can *observe* learning without having to manage it.
-fn learning_status() -> Value {
-    let model_path = std::env::var("MNEMOS_RERANKER_MODEL")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "./data/helix/reranker.json".to_string());
-    let local = mnemos_reranker::RerankerModel::load(&model_path);
-    let (model_state, trained_samples, reward_events) = match &local {
-        Some(m) => ("local", m.trained_samples, m.reward_events),
-        None => ("seed", 0, 0),
-    };
-    let raw = std::env::var("MNEMOS_RERANKER_ALPHA").ok();
-    let min_pairs = std::env::var("MNEMOS_RERANKER_MIN_PAIRS")
-        .ok()
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .unwrap_or(500);
-    let max_alpha = std::env::var("MNEMOS_RERANKER_MAX_ALPHA")
-        .ok()
-        .and_then(|s| s.trim().parse::<f64>().ok())
-        .filter(|v| (0.0..=1.0).contains(v))
-        .unwrap_or(0.5);
-    let alpha = mnemos_reranker::RerankerModel::resolve_alpha(
-        raw.as_deref(),
-        reward_events,
-        min_pairs,
-        max_alpha,
-    );
-    let online = match std::env::var("MNEMOS_RERANKER_ONLINE")
-        .ok()
-        .as_deref()
-        .map(str::trim)
-    {
-        None | Some("") => true,
-        Some(v) => !matches!(
-            v.to_ascii_lowercase().as_str(),
-            "0" | "false" | "no" | "off"
-        ),
-    };
-    serde_json::json!({
-        "model": model_state,
-        "trained_samples": trained_samples,
-        "reward_events": reward_events,
-        "alpha": (alpha * 1000.0).round() / 1000.0,
-        "alpha_mode": raw.unwrap_or_else(|| "auto".to_string()),
-        "min_pairs_for_full_alpha": min_pairs,
-        "online_finetuning": online,
-        "state": if alpha <= 0.0 { "shadow" } else { "active" },
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -318,7 +263,6 @@ mod tests {
         );
         for key in [
             "storage",
-            "learning",
             "embedding",
             "llm",
             "decisions",
@@ -331,7 +275,13 @@ mod tests {
         }
         // Legacy keys must survive the additive extension.
         assert_eq!(out["storage"]["ok"], true);
-        assert!(out["learning"].get("alpha").is_some());
+        // `learning` was removed with the reranker: it reported a blend alpha
+        // that nothing applied. Absence is asserted so it cannot quietly
+        // return as a field an agent might branch on.
+        assert!(
+            out.get("learning").is_none(),
+            "the reranker's learning block must stay gone"
+        );
         assert_eq!(out["embedding"]["dim"], 384);
         assert_eq!(out["llm"]["note"], "instant");
         // The provider aggregate must exist for every provider, even unused:

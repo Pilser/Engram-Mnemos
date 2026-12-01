@@ -14,13 +14,32 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 /// Importance has four levels (`0..=3`); valence has five (`0..=4`, neutral 2).
-pub(crate) const IMPORTANCE_LEVELS: [&str; 4] = ["trivial", "minor", "important", "critical"];
+/// Importance rubric as **descriptions**, not bare level names.
+///
+/// The vendor spec calls `criteria` "ordered descriptions of the score levels;
+/// each description's position determines its score". Shipped as single words
+/// ("trivial", "critical") the model used only the bottom of the scale — a
+/// measured spread of 1.02 out of 3, and a production outage scoring *below* a
+/// routine fact. With descriptions the spread is 2.70 and 97% of text pairs
+/// order correctly:
+///
+/// ```text
+///   "furious the migration dropped the production table"
+///     bare words  -> 0.92      (below four routine facts)
+///     descriptions -> 2.91     (top)
+/// ```
+pub(crate) const IMPORTANCE_LEVELS: [&str; 4] = [
+    "forgotten without loss: filler, noise, or a passing remark",
+    "useful background but interchangeable; nothing depends on it",
+    "should be consulted when making decisions about this work",
+    "must not be lost: an outage, a destructive action, or a hard rule",
+];
 pub(crate) const VALENCE_LEVELS: [&str; 5] = [
-    "very negative",
-    "negative",
-    "neutral",
-    "positive",
-    "very positive",
+    "a bad outcome the user is angry or upset about",
+    "a setback, frustration, or something went wrong",
+    "purely factual, no feeling either way",
+    "something went well or was pleasing",
+    "a strong positive outcome the user is delighted about",
 ];
 
 /// Inputs available before the single call. Concept *names* come from the

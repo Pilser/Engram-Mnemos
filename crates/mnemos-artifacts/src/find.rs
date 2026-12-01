@@ -202,12 +202,19 @@ fn fuse(text: Vec<Candidate>, vector: Vec<Candidate>) -> Vec<FindHit> {
 }
 
 /// Domain scope mirrors recall: `cross_domain` sees everything, otherwise the
-/// artifact's domain must be requested or `shared`.
+/// artifact's domain must be requested, `shared`, or `unsorted`.
+///
+/// `unsorted` is the documented home of anything ingested without an explicit
+/// domain, and `attach` inherits that default. Admitting only `shared` meant an
+/// artifact created seconds earlier was invisible to a plain `find` — the same
+/// trap that made recall return "I don't know" for a memory just written, and
+/// it hid the attach/document/file cross-links from the default view.
 fn in_domain_scope(domain: &str, q: &FindQuery) -> bool {
     if q.cross_domain {
         return true;
     }
     domain == mnemos_core::nodes::DOMAIN_SHARED
+        || domain == mnemos_core::nodes::DOMAIN_UNSORTED
         || q.domains.iter().any(|allowed| allowed == domain)
 }
 
@@ -452,6 +459,10 @@ mod tests {
     fn domain_scope_excludes_foreign_domains_unless_cross_domain() {
         let q = FindQuery::default();
         assert!(in_domain_scope("shared", &q));
+        // `unsorted` is where anything without an explicit domain lands, so a
+        // default find must see it or an artifact created seconds ago is
+        // invisible — the trap that hid the cross-links below.
+        assert!(in_domain_scope("unsorted", &q));
         assert!(!in_domain_scope("medicine", &q));
         let scoped = FindQuery {
             domains: vec!["medicine".to_string()],

@@ -24,6 +24,10 @@ class Server(socketserver.ThreadingUnixStreamServer):
 
     daemon_threads = True
     allow_reuse_address = True
+    # `socketserver` defaults to a listen backlog of 5. A burst of parallel
+    # ingests then failed with `Resource temporarily unavailable`, which looked
+    # like an Engram write failure but was this proxy dropping accepts.
+    request_queue_size = 128
 
     def __init__(self, socket_path: Path, config: ProxyConfig, forwarder: Forwarder) -> None:
         self.config = config

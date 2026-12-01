@@ -1,14 +1,12 @@
 use crate::alignment::identity_alignment_for;
 use crate::pipeline::{RecallLedger, RetrievalPipeline};
-use crate::queries::{get_engram_full, search_engrams_full};
-use crate::scope::{domain_reward_allowed, in_scope, recall_domain_for, RecallScope};
-use crate::score::{compute_resonance_with_alignment, reward_context_gate, reward_decay};
+use crate::queries::search_engrams_full;
+use crate::scope::{in_scope, recall_domain_for, RecallScope};
+use crate::score::compute_resonance_with_alignment;
 use crate::sequence::normalize_order_row;
 use crate::thresholds::apply_relevance_floor;
 use mnemos_core::{EngramCandidate, EngramId, MnemosError, ResonanceResult, Result};
-use mnemos_edge_weights::{IDX_CONTRADICTS, IDX_RECALLS, IDX_REINFORCES, IDX_TEMPORAL_SEQ};
-use mnemos_stimulation::StimulationEngine;
-use std::collections::HashMap;
+use mnemos_edge_weights::IDX_RECALLS;
 
 impl RetrievalPipeline {
     /// Recall top-`limit` memories for `query`.
@@ -44,8 +42,6 @@ impl RetrievalPipeline {
         limit: usize,
         scope: &RecallScope,
     ) -> Result<Vec<ResonanceResult>> {
-        // Pick up a retrained model without restarting the daemon.
-        self.maybe_reload_reranker();
         // Step 1: embed the query client-side (no server-side Embed()).
         //
         // A failure here used to return `Err`, so an unreachable embedding
@@ -205,14 +201,8 @@ impl RetrievalPipeline {
             attr[IDX_RECALLS] = total / count;
         }
         let engram_ids: Vec<EngramId> = results.iter().map(|r| r.engram_id).collect();
-        let features: Vec<Vec<f64>> = results
-            .iter()
-            .enumerate()
-            .map(|(i, r)| mnemos_reranker::features_from_result(r, i))
-            .collect();
         self.last_attributions.clone_from(&attr);
         self.last_engram_ids.clone_from(&engram_ids);
-        self.last_features.clone_from(&features);
         // Opt-in ledger: isolate per-recall attributions + surfaced engrams
         // for parallel-safe, per-memory reward.
         if Self::ledger_enabled() {
@@ -224,7 +214,6 @@ impl RetrievalPipeline {
                     attributions: attr,
                     engram_ids,
                     query_embedding: self.last_query_embedding.clone(),
-                    features: features.clone(),
                 },
             );
             // Keep ledger bounded (evict oldest when > 1024).
@@ -241,7 +230,6 @@ impl RetrievalPipeline {
                 &format!("recall_id={id} consider rewarding this recall"),
             );
             // Feedback log: candidates shown (reranker training data).
-            Self::log_recall_candidates(Some(id), &results);
         }
 
         mnemos_telemetry::global().record(

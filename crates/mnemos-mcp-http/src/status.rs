@@ -14,7 +14,6 @@ use std::sync::Arc;
 use mnemos_cli::Cli;
 use mnemos_telemetry::global as telemetry;
 
-use crate::serve::learning_summary;
 
 /// `GET /status` and `POST /cli {"command":"status"}`.
 pub(crate) async fn status_payload(cli: &Arc<Cli>) -> Result<serde_json::Value, (u16, String)> {
@@ -40,7 +39,6 @@ pub(crate) async fn status_payload(cli: &Arc<Cli>) -> Result<serde_json::Value, 
     let providers = telemetry().providers_snapshot();
     Ok(serde_json::json!({
         "storage": {"ok": true, "stats": stats},
-        "learning": learning_summary(),
         "embedding": provider_health(&providers, "embedding"),
         "llm": provider_health(&providers, "llm"),
         "decisions": mnemos_core::decisions_status_from_config(&config),

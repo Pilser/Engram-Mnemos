@@ -63,6 +63,30 @@ pub(crate) fn handle_telemetry(
         "/telemetry/diagnose" => Some(json_response(serde_json::to_value(tele.diagnose(20)).unwrap_or_default())),
         "/telemetry/counters" => Some(json_response(serde_json::to_value(tele.counters_snapshot()).unwrap_or_default())),
         "/telemetry/events" => Some(json_response(serde_json::to_value(tele.snapshot()).unwrap_or_default())),
+        // Provider call traces: what was asked and what came back, without the
+        // memory text. This is the drift check — a decision whose probabilities
+        // stopped matching its question is visible here.
+        "/telemetry/providers" => {
+            let traces: Vec<serde_json::Value> = tele
+                .snapshot()
+                .into_iter()
+                .filter(|event| event.op.ends_with(".trace"))
+                .map(|event| {
+                    serde_json::json!({
+                        "ts": event.ts,
+                        "op": event.op,
+                        "ok": event.ok,
+                        "latency_ms": event.latency_ms,
+                        "detail": event.detail,
+                        "meta": event.meta,
+                    })
+                })
+                .collect();
+            Some(json_response(serde_json::json!({
+                "traces": traces,
+                "note": "model, questions and answers; state text and instructions are never recorded",
+            })))
+        }
         "/telemetry/weights" => Some(json_response(serde_json::to_value(tele.weights_history_snapshot()).unwrap_or_default())),
         "/telemetry/system" => Some(json_response(serde_json::to_value(tele.system_history_snapshot()).unwrap_or_default())),
         "/telemetry/files" => Some(json_response(serde_json::to_value(tele.telemetry_files()).unwrap_or_default())),

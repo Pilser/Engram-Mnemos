@@ -15,13 +15,12 @@ mod daemon;
 mod dispatch;
 mod parse;
 mod serve_loop;
-mod train;
+mod shutdown;
 mod usage;
 
 use crate::command::Command;
 use crate::dispatch::dispatch;
 use crate::parse::parse_args;
-use crate::train::train_reranker;
 use crate::usage::{usage, usage_all};
 
 /// Load env files if present: `.env` next to binary and `.env` in current dir. All optional.
@@ -52,7 +51,6 @@ async fn run(argv: Vec<String>) -> i32 {
             eprintln!("engram: error: {message}\n{}", usage());
             2
         }
-        Command::TrainReranker => train_reranker(),
         Command::McpServer | Command::McpTools | Command::Serve | Command::Ingest {
             ..
         } | Command::Recall {

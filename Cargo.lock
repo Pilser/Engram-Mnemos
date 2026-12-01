@@ -2300,11 +2300,13 @@ name = "mnemos-app"
 version = "0.1.0"
 dependencies = [
  "dotenvy",
+ "mnemos-artifacts",
  "mnemos-cli",
  "mnemos-concept-extractor",
  "mnemos-consolidation",
  "mnemos-contradiction",
  "mnemos-core",
+ "mnemos-decision-gateway",
  "mnemos-edge-weights",
  "mnemos-embedding-local",
  "mnemos-embedding-openai",
@@ -2322,13 +2324,30 @@ dependencies = [
  "mnemos-mcp-tools",
  "mnemos-mitosis",
  "mnemos-ml-trait",
- "mnemos-reranker",
  "mnemos-retrieval",
  "mnemos-stimulation",
  "mnemos-storage",
  "mnemos-telemetry",
  "reqwest 0.12.28",
+ "serde",
  "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "mnemos-artifacts"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "helix-db",
+ "mnemos-core",
+ "mnemos-embedding-trait",
+ "mnemos-storage",
+ "mnemos-telemetry",
+ "mnemos-testkit",
+ "serde",
+ "serde_json",
+ "sha2",
  "tokio",
 ]
 
@@ -2339,6 +2358,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "helix-db",
+ "mnemos-artifacts",
  "mnemos-consolidation",
  "mnemos-contradiction",
  "mnemos-core",
@@ -2351,6 +2371,7 @@ dependencies = [
  "mnemos-stimulation",
  "mnemos-storage",
  "mnemos-telemetry",
+ "mnemos-testkit",
  "serde",
  "serde_json",
  "tokio",
@@ -2377,6 +2398,7 @@ dependencies = [
  "chrono",
  "helix-db",
  "mnemos-core",
+ "mnemos-decision-gateway",
  "mnemos-storage",
  "serde",
  "serde_json",
@@ -2390,6 +2412,7 @@ dependencies = [
  "async-trait",
  "helix-db",
  "mnemos-core",
+ "mnemos-decision-gateway",
  "mnemos-llm-trait",
  "mnemos-storage",
  "mnemos-telemetry",
@@ -2402,10 +2425,32 @@ dependencies = [
 name = "mnemos-core"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "chrono",
  "serde",
  "serde_json",
  "thiserror 2.0.20",
+]
+
+[[package]]
+name = "mnemos-decision-gateway"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "chrono",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "mnemos-core",
+ "mnemos-telemetry",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.20",
+ "tokio",
+ "toml 0.8.23",
 ]
 
 [[package]]
@@ -2435,6 +2480,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "mnemos-core",
+ "mnemos-decision-gateway",
  "mnemos-embedding-trait",
  "mnemos-telemetry",
  "reqwest 0.12.28",
@@ -2489,10 +2535,12 @@ dependencies = [
  "helix-db",
  "mnemos-contradiction",
  "mnemos-core",
+ "mnemos-decision-gateway",
  "mnemos-embedding-trait",
  "mnemos-ml-trait",
  "mnemos-storage",
  "mnemos-telemetry",
+ "mnemos-testkit",
  "serde",
  "serde_json",
  "tokio",
@@ -2530,6 +2578,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "mnemos-core",
+ "mnemos-decision-gateway",
  "mnemos-llm-trait",
  "mnemos-telemetry",
  "reqwest 0.12.28",
@@ -2557,12 +2606,13 @@ dependencies = [
  "chrono",
  "http-body-util",
  "hyper",
+ "libc",
+ "mnemos-artifacts",
  "mnemos-cli",
  "mnemos-core",
  "mnemos-mcp-protocol",
  "mnemos-mcp-server",
  "mnemos-mcp-tools",
- "mnemos-reranker",
  "mnemos-telemetry",
  "rmcp",
  "serde_json",
@@ -2624,6 +2674,7 @@ dependencies = [
  "hdbscan",
  "helix-db",
  "mnemos-core",
+ "mnemos-decision-gateway",
  "mnemos-llm-trait",
  "mnemos-storage",
  "mnemos-telemetry",
@@ -2644,27 +2695,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "mnemos-reranker"
-version = "0.1.0"
-dependencies = [
- "mnemos-core",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "mnemos-retrieval"
 version = "0.1.0"
 dependencies = [
  "chrono",
  "helix-db",
  "mnemos-core",
+ "mnemos-decision-gateway",
  "mnemos-edge-weights",
  "mnemos-embedding-trait",
- "mnemos-reranker",
  "mnemos-stimulation",
  "mnemos-storage",
  "mnemos-telemetry",
+ "mnemos-testkit",
  "serde",
  "serde_json",
  "tokio",
@@ -2702,6 +2745,19 @@ dependencies = [
  "chrono",
  "mnemos-core",
  "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "mnemos-testkit"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "mnemos-cli",
+ "mnemos-core",
+ "mnemos-embedding-trait",
+ "mnemos-storage",
  "serde_json",
  "tokio",
 ]

@@ -9,7 +9,7 @@ use crate::queries::get_engram_full;
 use crate::scope::{
     domain_reward_allowed, in_scope, recall_domain_for, RecallScope,
 };
-use crate::score::{compute_resonance_with_alignment, reward_context_gate, reward_decay};
+use crate::score::{reward_context_gate, reward_decay};
 use crate::sequence::normalize_order_row;
 use crate::thresholds::apply_relevance_floor;
 use mnemos_core::{EngramCandidate, EngramId, ResonanceResult, Result};
@@ -48,8 +48,6 @@ impl RetrievalPipeline {
         limit: usize,
         scope: &RecallScope,
     ) -> Result<Vec<ResonanceResult>> {
-        // Pick up a retrained model without restarting the daemon.
-        self.maybe_reload_reranker();
         // Seed phase: reuse scoped recall but avoid double activation bump.
         let mut seed_results = self.recall_scoped(query, limit, scope).await?;
         if seed_results.is_empty() || self.stimulation.config().max_iterations == 0 {
@@ -237,13 +235,7 @@ impl RetrievalPipeline {
         }
         self.last_attributions.clone_from(&combined);
         let engram_ids: Vec<EngramId> = seed_results.iter().map(|r| r.engram_id).collect();
-        let features: Vec<Vec<f64>> = seed_results
-            .iter()
-            .enumerate()
-            .map(|(i, r)| mnemos_reranker::features_from_result(r, i))
-            .collect();
         self.last_engram_ids.clone_from(&engram_ids);
-        self.last_features.clone_from(&features);
         if let Some(id) = self.last_recall_id() {
             self.ledger.insert(
                 id,
@@ -251,7 +243,6 @@ impl RetrievalPipeline {
                     attributions: combined,
                     engram_ids,
                     query_embedding: self.last_query_embedding.clone(),
-                    features,
                 },
             );
         }
@@ -265,7 +256,6 @@ impl RetrievalPipeline {
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
         seed_results.truncate(limit);
-        Self::log_recall_candidates(self.last_recall_id(), &seed_results);
         Ok(seed_results)
     }
 }

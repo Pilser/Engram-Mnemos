@@ -31,8 +31,6 @@ pub(crate) fn isolate_env() {
         std::env::set_var("MNEMOS_TELEMETRY_DIR", root.join("telemetry"));
         std::env::set_var("MNEMOS_FEEDBACK_LOG", root.join("feedback.jsonl"));
         std::env::set_var("MNEMOS_WEIGHTS_FILE", root.join("weights.json"));
-        std::env::set_var("MNEMOS_RERANKER_MODEL", root.join("reranker.json"));
-        std::env::set_var("MNEMOS_RERANKER_SEED", root.join("no-seed.json"));
         std::env::set_var("MNEMOS_DECISION_ENABLED", "0");
     });
 }

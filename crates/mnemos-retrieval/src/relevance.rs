@@ -12,7 +12,6 @@ use mnemos_decision_gateway::{
     Answer, AnswerValue, DecisionKind, DecisionRequest, Gateway, Question,
 };
 use serde_json::{json, Value};
-use std::sync::Arc;
 
 /// Default top-score margin that makes the decision call unnecessary.
 const DEFAULT_DECISION_MARGIN: f64 = 0.20;
@@ -193,6 +192,7 @@ mod tests {
     use super::*;
     use mnemos_core::DecisionsConfig;
     use mnemos_decision_gateway::{Answer, MockProvider};
+    use std::sync::Arc;
 
     fn result(id: u64, score: f64) -> ResonanceResult {
         ResonanceResult {
