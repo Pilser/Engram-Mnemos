@@ -323,12 +323,36 @@ impl Cli {
         };
         match target {
             ForgetTarget::Engram(id) => {
-                let request = drop_node(to_i64(id, "engram id")?).map_err(storage_error)?;
+                // Report what was actually removed. This used to set
+                // `deleted: true` unconditionally, so `forget engram 99999`
+                // claimed a deletion that never happened, and a document id
+                // passed as `--kind engram` silently dropped the *document*
+                // node. Read the node's label first: a caller error must not
+                // be a destructive one.
+                let id_i64 = to_i64(id, "engram id")?;
+                let label = self.node_label(id).await?;
+                if label != "Engram" {
+                    return Err(MnemosError::NotFound(format!(
+                        "node {id} is a {label}, not an engram; use --kind {}",
+                        match label.as_str() {
+                            "Document" => "document",
+                            "Artifact" => "artifact",
+                            _ => "<label>",
+                        }
+                    )));
+                }
+                let request = drop_node(id_i64).map_err(storage_error)?;
                 let _ = self.send(request).await?;
                 outcome.deleted = true;
             }
             ForgetTarget::Document(id) => {
                 let id_i64 = to_i64(id, "document id")?;
+                let label = self.node_label(id).await?;
+                if label != "Document" {
+                    return Err(MnemosError::NotFound(format!(
+                        "node {id} is a {label}, not a document"
+                    )));
+                }
                 // Read chunk ids BEFORE dropping the Document: the `HasChunk`
                 // edges cascade away with the node.
                 let request = get_document_chunk_ids(id_i64).map_err(storage_error)?;
@@ -337,12 +361,13 @@ impl Cli {
                 let request = drop_node(id_i64).map_err(storage_error)?;
                 let _ = self.send(request).await?;
                 outcome.deleted = true;
-                if opts.hard {
-                    for chunk in chunk_ids {
-                        let request =
-                            drop_node(to_i64(chunk, "chunk id")?).map_err(storage_error)?;
-                        let _ = self.send(request).await?;
-                    }
+                // A soft forget removed only the container, leaving the chunk
+                // engrams fully recallable — "forget" that forgets nothing.
+                // The chunks are what hold the text, so they always go.
+                for chunk in chunk_ids {
+                    let request =
+                        drop_node(to_i64(chunk, "chunk id")?).map_err(storage_error)?;
+                    let _ = self.send(request).await?;
                 }
             }
             ForgetTarget::Artifact(id) => {

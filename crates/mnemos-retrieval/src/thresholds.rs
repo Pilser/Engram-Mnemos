@@ -28,16 +28,18 @@ pub fn recall_min_score() -> f64 {
 
 /// Keep only hits that clear the relevance floors.
 ///
-/// The similarity floor is applied to *effective* relevance
-/// (`semantic_sim * reward_factor`), so a memory strongly marked irrelevant in
-/// a similar context can actually be withheld instead of merely down-ranked.
+/// The floor is about *relevance* — is this memory about the query at all — so
+/// it is applied to `semantic_sim` alone. Folding `reward_factor` in here made a
+/// negative reward destroy the memory instead of down-ranking it: a −1.0 reward
+/// gives `reward_factor` 0.7, so a perfect 1.0 match landed exactly on the 0.70
+/// default floor and disappeared from results entirely, with no `recall_id` left
+/// to undo it. Learning must reorder, never erase.
+///
+/// Reward still influences ordering, because `resonance_score` includes it.
 pub(crate) fn apply_relevance_floor(results: &mut Vec<ResonanceResult>) {
     let min_sim = recall_min_similarity();
     let min_score = recall_min_score();
-    results.retain(|r| {
-        let effective = r.semantic_sim * r.reward_factor;
-        effective >= min_sim && r.resonance_score >= min_score
-    });
+    results.retain(|r| r.semantic_sim >= min_sim && r.resonance_score >= min_score);
 }
 
 /// Path of the JSONL feedback log (reranker training data).

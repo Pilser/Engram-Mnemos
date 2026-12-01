@@ -106,6 +106,10 @@ pub enum ForgetTarget {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ForgetOptions {
     /// Document: also drop the `HasChunk` targets, not just the edges.
+    ///
+    /// Ignored for documents now: a soft forget that leaves the chunk engrams
+    /// behind removes the container and leaves the text fully recallable, which
+    /// is not forgetting. Kept so the flag's meaning cannot drift silently.
     pub hard: bool,
     /// Artifact: delete the CAS file when it is not shared.
     pub delete_bytes: bool,

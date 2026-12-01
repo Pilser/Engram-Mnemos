@@ -109,11 +109,30 @@ impl IngestionPipeline {
         // Renumbering the tail (what the docs promise) is not implemented, so
         // refuse the collision instead of corrupting the chain. A caller can
         // still append.
-        if at.is_some() && ord < doc.next_ord {
-            return Err(MnemosError::Internal(format!(
-                "document {document_id} already has a chunk at ord {ord}; inserting between chunks is \
-                 not supported (append with no --at, or forget and re-add)"
-            )));
+        if let Some(requested) = at {
+            // A negative position was silently clamped to 0, which put the
+            // chunk at the head without saying so.
+            if requested < 0 {
+                return Err(MnemosError::Internal(format!(
+                    "document {document_id}: --at must not be negative (got {requested})"
+                )));
+            }
+            if requested < doc.next_ord {
+                return Err(MnemosError::Internal(format!(
+                    "document {document_id} already has a chunk at ord {requested}; inserting between \
+                     chunks is not supported (append with no --at, or forget and re-add)"
+                )));
+            }
+            // A forward hole (`at=5` on an empty document) leaves `ord_gaps`
+            // behind, which `document info` then reports as corruption. Only
+            // the next appending position is valid.
+            if requested > doc.next_ord {
+                return Err(MnemosError::Internal(format!(
+                    "document {document_id}: --at {requested} skips ahead of next_ord {}; \
+                     chunks must be contiguous",
+                    doc.next_ord
+                )));
+            }
         }
 
         // The document is one chain: its head is the lowest existing chunk.

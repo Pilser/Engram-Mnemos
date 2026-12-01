@@ -36,7 +36,7 @@ pub(crate) async fn status_payload(cli: &Arc<Cli>) -> Result<serde_json::Value, 
     // unreachable and every write was failing — and `degraded` is the one
     // boolean an agent is told to branch on.
     let (degraded, degraded_kinds) = telemetry().degraded_snapshot();
-    let last_error = telemetry().last_error_snapshot();
+    let last_error = telemetry().last_provider_error();
     let providers = telemetry().providers_snapshot();
     Ok(serde_json::json!({
         "storage": {"ok": true, "stats": stats},

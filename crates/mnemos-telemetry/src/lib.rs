@@ -489,44 +489,65 @@ impl Telemetry {
         )
     }
 
-    /// Overall degradation, derived from the recorded provider counters.
+    /// Overall degradation, derived from the **recent** recorded outcomes.
     ///
-    /// `status` used to report `degraded: false` through a full provider
-    /// outage: the `embedding`/`llm` blocks were literal constants and the
-    /// decision block only reflected the gateway's own circuit state. With the
-    /// proxy killed, every write failed with `ok:false` while this said the
-    /// system was healthy -- and `degraded` is the one boolean the docs tell an
-    /// agent to branch on.
+    /// Not from cumulative counters: `errors` never decreases, so a single
+    /// transient outage latched `degraded: true` forever, and `status` is the
+    /// one boolean an agent is told to branch on. This looks at the ring's most
+    /// recent event per provider instead, so the flag clears when the provider
+    /// answers again.
     ///
-    /// A provider is degraded when it has been called and its most recent state
-    /// is an error. "Never called" is not degraded; it is unknown.
+    /// A provider with no recorded event is unknown, not degraded.
     #[must_use]
     pub fn degraded_snapshot(&self) -> (bool, Vec<String>) {
-        let providers = self.providers_snapshot();
+        let events = self.snapshot();
         let mut kinds = Vec::new();
-        for (name, calls, errors) in [
-            (
-                "embedding",
-                providers["embedding"]["calls"].as_u64().unwrap_or(0),
-                providers["embedding"]["errors"].as_u64().unwrap_or(0),
-            ),
-            (
-                "llm",
-                providers["llm"]["calls"].as_u64().unwrap_or(0),
-                providers["llm"]["errors"].as_u64().unwrap_or(0),
-            ),
+        for (name, ops) in [
+            ("embedding", ["embed", "embed_batch"]),
+            ("llm", ["llm.chat", "llm.chat_json"]),
         ] {
-            if calls > 0 && errors > 0 {
+            // Newest-first, so the first match is the provider's latest call.
+            let latest = events
+                .iter()
+                .find(|event| ops.contains(&event.op.as_str()));
+            if latest.is_some_and(|event| !event.ok) {
                 kinds.push(name.to_string());
             }
         }
         (!kinds.is_empty(), kinds)
     }
 
-    /// The most recent failure detail, if any, and the error count.
+    /// The most recent failure detail **for a provider**, if any.
     ///
-    /// Scanned newest-first: `snapshot()` returns the ring newest-first, so the
-    /// first failure found is the latest one.
+    /// Restricted to provider ops: an unrelated degraded event (the domain
+    /// router, a dedupe decision) used to overwrite this slot, so after an
+    /// embedding outage recovered the field read `kinds=domain_route` and the
+    /// cause the operator needed was gone.
+    ///
+    /// Scanned newest-first: `snapshot()` returns the ring newest-first.
+    #[must_use]
+    pub fn last_provider_error(&self) -> Option<String> {
+        const PROVIDER_OPS: [&str; 5] = [
+            "embed",
+            "embed_batch",
+            "llm.chat",
+            "llm.chat_json",
+            "decide",
+        ];
+        self.snapshot()
+            .into_iter()
+            .find(|event| !event.ok && PROVIDER_OPS.contains(&event.op.as_str()))
+            .map(|event| {
+                let detail = event.detail.replace('\n', " ");
+                if detail.chars().count() > 160 {
+                    format!("{}…", detail.chars().take(160).collect::<String>())
+                } else {
+                    detail
+                }
+            })
+    }
+
+    /// The most recent failure of any kind, if any.
     #[must_use]
     pub fn last_error_snapshot(&self) -> Option<String> {
         self.snapshot()
@@ -549,8 +570,7 @@ impl Telemetry {
     /// raw counters -- and the first attempt at that got the key format wrong
     /// (`crate::op`, not `op`), reporting a permanent healthy zero.
     #[must_use]
-    pub fn providers_snapshot(&self) -> serde_json::Value {
-        let counters = self.counters_snapshot();
+    pub fn providers_snapshot(&self) -> serde_json::Value {        let counters = self.counters_snapshot();
         let stat = |ops: &[&str]| -> (u64, u64, u64) {
             let mut total = 0_u64;
             let mut err = 0_u64;
