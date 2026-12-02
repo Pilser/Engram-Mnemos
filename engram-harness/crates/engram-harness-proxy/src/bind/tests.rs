@@ -30,8 +30,10 @@ fn cleanup(dir: &Path) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-#[test]
-fn a_fresh_socket_binds_and_is_owner_only() {
+// `bind()` calls `tokio::net::UnixListener::bind`, which panics outside a
+// runtime: the reactor is what allocates the listener.
+#[tokio::test]
+async fn a_fresh_socket_binds_and_is_owner_only() {
     let dir = temp_dir("fresh");
     let cfg = config_in(&dir);
     let listener = bind(&cfg).expect("bind");
@@ -47,8 +49,10 @@ fn a_fresh_socket_binds_and_is_owner_only() {
     cleanup(&dir);
 }
 
-#[test]
-fn a_live_socket_is_refused() {
+// `bind()` calls `tokio::net::UnixListener::bind`, which panics outside a
+// runtime: the reactor is what allocates the listener.
+#[tokio::test]
+async fn a_live_socket_is_refused() {
     let dir = temp_dir("live");
     let cfg = config_in(&dir);
     let live = bind(&cfg).expect("first bind");
@@ -66,8 +70,10 @@ fn a_live_socket_is_refused() {
     cleanup(&dir);
 }
 
-#[test]
-fn a_stale_socket_is_healed() {
+// `bind()` calls `tokio::net::UnixListener::bind`, which panics outside a
+// runtime: the reactor is what allocates the listener.
+#[tokio::test]
+async fn a_stale_socket_is_healed() {
     let dir = temp_dir("stale");
     let cfg = config_in(&dir);
     // Bind then drop without unlinking: the file stays behind and nothing
@@ -103,8 +109,10 @@ fn a_regular_file_is_not_unlinked() {
     cleanup(&dir);
 }
 
-#[test]
-fn a_missing_parent_directory_is_created() {
+// `bind()` calls `tokio::net::UnixListener::bind`, which panics outside a
+// runtime: the reactor is what allocates the listener.
+#[tokio::test]
+async fn a_missing_parent_directory_is_created() {
     let dir = temp_dir("nested");
     let cfg = ProxyConfig::new(dir.join("deep").join("deeper").join("provider.sock"));
     let listener = bind(&cfg).expect("bind");
