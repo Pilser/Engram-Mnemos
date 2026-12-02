@@ -134,12 +134,16 @@ mod tests {
     #[test]
     // invariant: I-9 — the gap this WP closes: both orphan directions reported.
     fn reports_an_orphaned_container_and_an_orphaned_row_separately() {
+        // `acme0001` is a container with **no** row; `beta0002` is a row with
+        // **no** container. Both directions must appear, separately. Putting a
+        // row's own container in the daemon list would make it not an orphan,
+        // which is what the first version of this test got wrong.
         let report = reconcile(
-            &[row("acme0001")],
-            &[container("eng-acme0001", true), container("eng-ghost999", true)],
+            &[row("beta0002")],
+            &[container("eng-acme0001", true)],
         );
-        assert_eq!(report.orphan_containers, vec!["eng-ghost999".to_owned()]);
-        assert_eq!(report.orphan_rows, vec!["acme0001".to_owned()]);
+        assert_eq!(report.orphan_containers, vec!["eng-acme0001".to_owned()]);
+        assert_eq!(report.orphan_rows, vec!["beta0002".to_owned()]);
         assert!(!report.is_clean());
     }
 
