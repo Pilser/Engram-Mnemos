@@ -32,14 +32,14 @@ row; a fake Docker client records the argv a create would produce.
 
 | WP | Invariants | Status | Owner | Notes |
 |---|---|---|---|---|
-| WP-H04 Proxy | I-6 | todo | — | independent |
-| WP-H05 Portal | I-7, I-8 | todo | — | blocked by H03 |
+| WP-H04 Proxy | I-6 | **done** | worker / deepseek-v4.1-flash + main | CI `46786347377` check green, `46787220707` test green (36 passed). Agent hit its step cap pre-verification, so main read all 1,800 lines: prefix-vs-endpoint `resolve` correct, no credential laundering, no retry. 4 bind tests needed `#[tokio::test]` — `UnixListener::bind` needs the reactor. |
+| WP-H05 Portal | I-7, I-8 | **done** | worker / deepseek-v4.1-flash + main | CI `46786347377` check green, `46786650267` test green (13 passed). Six compile errors fixed by main: two `E0382` partial moves, unstable `str_as_str`, missing trait import, `Arc<FakeDocker>`→`Arc<dyn Supervisor>`. **Security fix:** `auth.rs` trimmed the presented bearer, making `Bearer <tok> ` a second valid spelling of the secret. |
 
 ## Wave 3 — integration (serial)
 
 | WP | Invariants | Status | Owner | Notes |
 |---|---|---|---|---|
-| WP-H06 App | I-9 | todo | — | blocked by H03, H04, H05 |
+| WP-H06 App | I-9 | todo | — | unblocked — H03, H04, H05 done |
 | WP-H07 Verify | I-10 | todo | — | blocked by H06 |
 
 ---
