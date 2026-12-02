@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/engram-harness-domain", "crates/engram-harness-store"]
+members = ["crates/engram-harness-domain", "crates/engram-harness-store", "crates/engram-harness-docker"]
 resolver = "2"
 
 [workspace.package]
@@ -11,14 +11,26 @@ license = "MIT OR Apache-2.0"
 # WP-H02: the store is the first consumer of the domain crate.
 engram-harness-domain = { path = "crates/engram-harness-domain" }
 engram-harness-store = { path = "crates/engram-harness-store" }
+engram-harness-docker = { path = "crates/engram-harness-docker" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "serde"] }
+# WP-H03: Docker supervisor and its Unix-socket readiness probe.
+bollard = "0.21"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time", "io-util", "fs"] }
+hyper = { version = "1", default-features = false, features = ["client", "http1"] }
+http-body-util = "0.1"
+bytes = "1"
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+# The one permitted `unsafe` is the hyper IO adapter in
+# `engram-harness-docker/src/ready.rs`, which mirrors Engram's own
+# `mnemos_mcp_http::serve::TokioIo`: `ReadBufCursor::advance` is unsafe because
+# the caller must have initialised the bytes it moves over. Each such block
+# carries a SAFETY comment naming that contract.
+unsafe_code = "warn"
 
 [workspace.lints.clippy]
 all = "warn"
