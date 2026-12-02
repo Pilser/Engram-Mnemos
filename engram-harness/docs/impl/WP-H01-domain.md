@@ -131,9 +131,28 @@ matching `*_API_KEY` has a non-empty value.
 
 ## Handoff note
 
-_Not started. Filled by the implementing agent on completion; append, do not replace._
+_Appended by the implementing agent; the plan above is not rewritten._
 
-**Landed:**
-**Tests:**
+**Landed:** `engram-harness/Cargo.toml` (workspace), `rust-toolchain.toml`, and
+`crates/engram-harness-domain` — 6 modules + tests, 650 lines total, largest file 233.
+
+`ExternalId` has a private field, a validating `Deserialize`, and no `Default`. `container_name`
+is the single naming function. `instance_env` renders all 27 INJECTED keys, with five
+`*_API_KEY` entries present and empty. Telemetry is off in three separate ways
+(`MNEMOS_TELEMETRY=0`, `HELIX_TELEMETRY_LEVEL=off`, `DO_NOT_TRACK=1`).
+
+**Tests:** 5, `cargo test -p engram-harness-domain` green in CI `46775013615`.
+
 **Deviations from this doc:**
-**Opened:** (CR-nnn / BUG-nnn, or none)
+- Test 1 said a dashed UUID fails as `Charset`. It is `TooLong { len: 36 }` — dashes are legal
+  in a slug, so length is the only violation. Length is also checked *before* charset, because
+  the byte count is the fact an integrator needs in the 422 body. Doc and test reconciled.
+- `resolver = "3"` in the first draft → `"2"`, matching the Engram workspace.
+- `InstanceSpec::env` was `Vec<(String, String)>` while `instance_env` returned `Vec<String>`.
+  Both are `Vec<String>` of `KEY=VALUE` now.
+- `engram-harness-domain` is **not** in `[workspace.dependencies]` yet: cargo warns on an
+  unused workspace dependency. Add it with its first consumer (WP-H02).
+
+**Opened:** none.
+
+## Handoff note (original template)

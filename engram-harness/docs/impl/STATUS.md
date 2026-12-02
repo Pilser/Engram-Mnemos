@@ -21,9 +21,9 @@ Legend: `todo` · `in flight` · `review` · `done` · `blocked`
 
 | WP | Invariants | Status | Owner | Notes |
 |---|---|---|---|---|
-| WP-H01 Domain | I-1, I-2 | todo | — | |
-| WP-H02 Store | I-3 | todo | — | blocked by H01 |
-| WP-H03 Docker | I-4, I-5 | todo | — | blocked by H01, H02 |
+| WP-H01 Domain | I-1, I-2 | **done** | worker / hy4-flash-free + main | CI `46774872786` check green, `46775013615` test green (5 passed). Review fixes: resolver 3→2, `InstanceSpec::env` now `Vec<String>` to match the renderer, dropped a `#[must_use]` on a `Result` fn, removed the CI workspace guard. Test 1 realigned: a dashed UUID is `TooLong{36}`, not `Charset`. |
+| WP-H02 Store | I-3 | todo | — | unblocked by H01 |
+| WP-H03 Docker | I-4, I-5 | todo | — | blocked by H02 |
 
 **Wave 1 exit:** crate compiles; id rejection and naming tests pass; registry round-trips one
 row; a fake Docker client records the argv a create would produce.
