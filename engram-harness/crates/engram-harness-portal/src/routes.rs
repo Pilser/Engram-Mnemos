@@ -184,7 +184,11 @@ async fn dispatch(
             health_route(state, id).await
         }
         ["instances", id, rest @ ..] if !rest.is_empty() => {
-            opaque_route(state, id, req, &path).await
+            // Strip `/instances/<id>` before forwarding. Engram must receive
+            // `/cli`, not `/instances/<id>/cli` — passing the full path makes it
+            // 404 from its own router while the socket is perfectly healthy.
+            let stripped = format!("/{}", rest.join("/"));
+            opaque_route(state, id, req, &stripped).await
         }
         _ => Err(Refusal::RouteNotFound { path }),
     }

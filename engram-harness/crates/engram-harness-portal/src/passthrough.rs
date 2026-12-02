@@ -113,7 +113,13 @@ pub async fn status_of_with(
     let payload = upstream.body_json().ok_or_else(|| {
         unreachable_refusal(socket, "GET /status did not return a JSON object")
     })?;
-    Ok(StatusView::from_payload(&payload))
+    // Engram's mirror wraps every payload in `{"ok":..,"data":..}`, so the
+    // interesting fields are one level down. Unwrap at this boundary only and
+    // keep `StatusView::from_payload` envelope-agnostic: a serve that answers
+    // without an envelope still works because `unwrap_or` falls back to the
+    // body it was given.
+    let inner = payload.get("data").unwrap_or(&payload);
+    Ok(StatusView::from_payload(inner))
 }
 
 /// The doc-shaped readiness gate: `POST /cli {"command":"stats"}`.

@@ -51,6 +51,8 @@ ENVIRONMENT:
 enum Command {
     /// Start the harness.
     Serve,
+    /// Start the harness after loading `--config <path>` as a dotenv file.
+    ServeWithConfig(String),
     /// Print usage and exit zero.
     Help,
     /// Print the version and exit zero.
@@ -59,15 +61,30 @@ enum Command {
     Invalid(String),
 }
 
-/// Parse the arguments. No clap: two flags do not justify a dependency.
+/// Parse the arguments. No clap: a handful of flags do not justify a dependency.
+///
+/// `--config <path>` loads a dotenv file before `HarnessConfig::load` reads the
+/// environment. Values already in the environment win, so `--config` cannot
+/// silently override an explicit `ENGRAM_HARNESS_*` export.
 fn parse_args(args: &[String]) -> Command {
     let mut command = Command::Serve;
-    for arg in args.iter().skip(1) {
-        match arg.as_str() {
+    let mut index = 1;
+    while index < args.len() {
+        match args[index].as_str() {
             "-h" | "--help" => command = Command::Help,
             "-V" | "--version" => command = Command::Version,
+            "-c" | "--config" => {
+                index += 1;
+                match args.get(index) {
+                    Some(path) => command = Command::ServeWithConfig(path.clone()),
+                    None => {
+                        return Command::Invalid("--config needs a path argument".to_owned())
+                    }
+                }
+            }
             other => return Command::Invalid(format!("unknown argument {other:?}")),
         }
+        index += 1;
     }
     command
 }
@@ -152,6 +169,17 @@ async fn main() {
             2
         }
         Command::Serve => run().await,
+        Command::ServeWithConfig(path) => {
+            // A missing or unreadable file is fatal: silently serving with
+            // defaults would bind the wrong port and look like a hang.
+            match dotenvy::from_path(&path) {
+                Ok(()) => run().await,
+                Err(error) => {
+                    eprintln!("engram-harness: error: cannot read config {path}: {error}");
+                    3
+                }
+            }
+        }
     };
     if code != 0 {
         std::process::exit(code);

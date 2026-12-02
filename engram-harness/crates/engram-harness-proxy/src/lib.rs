@@ -32,7 +32,7 @@ pub use bind::{bind, chmod, connect, is_live};
 pub use config::{ProxyConfig, DEFAULT_TIMEOUT, SOCKET_MODE};
 pub use error::{ProxyError, Result};
 pub use forward::{client, forward, Relay};
-pub use identity::{host_socket_path, identity, socket_for, PeerIdentity, INSTANCE_HEADER};
+pub use identity::{identity, PeerIdentity, INSTANCE_HEADER};
 pub use routes::{allowed_paths, clean, owner, ROUTES};
 pub use serve::Proxy;
 pub use upstream::Upstream;

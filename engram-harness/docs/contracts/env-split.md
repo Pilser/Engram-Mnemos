@@ -107,7 +107,7 @@ length 0 inside the container while all three providers answered 200.
 
 | Var | Value | What it controls |
 |---|---|---|
-| `MNEMOS_TELEMETRY` | `0` | Engram's own JSONL recorder. Defaults **on**. |
+| `MNEMOS_TELEMETRY` | `1` | Engram's own local counters — **no egress**. Must stay `1`: `/status` derives `degraded` and `providers.*.errors` from them, so `0` silently reports a dead provider as healthy. |
 | `HELIX_TELEMETRY_LEVEL` | `off` | helix-db's **remote** query telemetry to `telemetry.helix-db.com`. |
 | `DO_NOT_TRACK` | `1` | Overrides every other setting in `helix-metrics`. |
 
@@ -127,7 +127,9 @@ process that otherwise holds no key. **This is the only thing preventing egress 
 air-gapped container**, and a grep of Engram's own `crates/` will not find it.
 
 > Turning off `MNEMOS_TELEMETRY` does nothing to `HELIX_TELEMETRY_LEVEL`, and vice versa.
-> They are unrelated systems.
+> They are unrelated systems — and `MNEMOS_TELEMETRY` must stay **on**: it uses no
+> network, and it is the only source of the counters `/status` reads to decide whether an
+> instance is degraded.
 
 ## NEITHER — read but unused, or dead
 

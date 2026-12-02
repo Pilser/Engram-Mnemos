@@ -5,6 +5,7 @@
 
 # Track these specific files and directories
 !.gitignore
+!.dockerignore
 !Cargo.toml
 !Cargo.lock
 !rust-toolchain.toml

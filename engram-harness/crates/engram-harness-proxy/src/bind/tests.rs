@@ -1,5 +1,5 @@
 //! WP-H04 tests 5 and 6: refuse a live socket, heal a stale one, an unprobeable
-//! path is not healed, and the mode is owner-only after bind.
+//! path is not healed, and the mode is the documented reachable value.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -44,8 +44,8 @@ async fn a_fresh_socket_binds_and_is_owner_only() {
         .permissions()
         .mode()
         & 0o777;
-    assert_eq!(mode, SOCKET_MODE, "provider socket must be owner-only");
-    assert_eq!(mode, 0o600);
+    assert_eq!(mode, SOCKET_MODE, "provider socket mode must match the constant");
+    assert_eq!(mode, 0o666, "containers run as another uid and must be able to dial");
     cleanup(&dir);
 }
 

@@ -1,0 +1,41 @@
+[package]
+name = "engram-harness-testkit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# `cargo check --all-targets` builds this binary, and the operator runs it from
+# `deploy/test/`. The package name and the binary name are the same, which is
+# what the README documents.
+[[bin]]
+name = "engram-harness-testkit"
+path = "src/main.rs"
+
+[dependencies]
+engram-harness-domain.workspace = true
+engram-harness-store.workspace = true
+engram-harness-docker.workspace = true
+engram-harness-portal.workspace = true
+engram-harness-proxy.workspace = true
+# WP-H07 drives the real shutdown path through `boot` + `Runtime::stop`: the
+# binary crate owns the only exported entry point to it.
+engram-harness-app.workspace = true
+# The daemon driver. `engram-harness-docker` deliberately does not expose the
+# `bollard` handle or a create with an explicit `cmd`; check 5 needs both, and
+# `bollard` is already a workspace dependency, so this adds nothing to the graph.
+bollard.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# The portal client for the `--portal <url>` tier. Already a workspace
+# dependency of `engram-harness-proxy`.
+reqwest.workspace = true
+# Check 6 speaks to the provider socket directly, so it needs the same client
+# stack the proxy uses. All four are already workspace dependencies.
+hyper.workspace = true
+hyper-util.workspace = true
+http-body-util.workspace = true
+bytes.workspace = true
+
+[lints]
+workspace = true

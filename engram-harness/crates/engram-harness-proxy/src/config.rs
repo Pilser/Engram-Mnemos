@@ -10,9 +10,23 @@ use std::time::Duration;
 use crate::error::{ProxyError, Result};
 use crate::upstream::Upstream;
 
-/// Mode for the provider socket: owner only. A group-writable provider socket
-/// hands every process in the group the deployment's key.
-pub const SOCKET_MODE: u32 = 0o600;
+/// Mode for the provider socket: reachable from inside every container.
+///
+/// Three attempts, each defeated by a real constraint:
+///
+/// - `0600` — correct while the only client was the harness. Wrong now: the
+///   socket is bind-mounted into a container where Engram runs as the image uid
+///   (10001) and is not the user that bound it. Engram reports
+///   `embedding: unreachable: ... Permission denied`.
+/// - `0660` — needs the harness to share the container's group, which an
+///   unprivileged harness cannot do (`chgrp 10001` → `Operation not permitted`).
+/// - `0666` — what is left, and it is honest about the actual boundary.
+///
+/// **The mount is the boundary, not the socket bit.** Only a container the
+/// harness explicitly mounts this file into can see it at all; a process without
+/// the mount has no path to dial. Identity and authorization are the caller's
+/// job by design — see `deploy/API.md`.
+pub const SOCKET_MODE: u32 = 0o666;
 
 /// Default upstream budget, matching the reference proxy (`PROXY_TIMEOUT_S=120`).
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -78,16 +92,20 @@ impl ProxyConfig {
         names
     }
 
-    /// Reject a mode that is not owner-only. Called by the supervisor before
-    /// [`crate::bind`], so a group- or world-writable socket cannot be requested
-    /// by accident.
+    /// Reject a mode that no container could dial, or one that is worse than
+    /// the documented value.
+    ///
+    /// The check is against [`SOCKET_MODE`] rather than "owner-only": the
+    /// container runs as a different uid and must be able to connect, so
+    /// owner-only is no longer the target. A mode with *more* access than the
+    /// default is still refused, so nothing can silently widen it.
     ///
     /// # Errors
     /// [`ProxyError::Request`] naming the mode that was refused.
     pub fn validate(&self) -> Result<()> {
-        if self.mode & 0o077 != 0 {
+        if self.mode & !SOCKET_MODE != 0 {
             return Err(ProxyError::Request(format!(
-                "provider socket mode {:o} is not owner-only; expected {:o}",
+                "provider socket mode {:o} grants more than the supported {:o}",
                 self.mode, SOCKET_MODE
             )));
         }

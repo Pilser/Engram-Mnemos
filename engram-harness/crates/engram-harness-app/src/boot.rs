@@ -176,6 +176,10 @@ pub async fn boot(cfg: HarnessConfig) -> Result<Runtime, BootError> {
         DEFAULT_SOCKET_GROUP,
     );
     portal_cfg.bearer = cfg.token.clone();
+    // The model set is harness-owned. Read it from this process's environment so
+    // every container is told which models to call; leaving it empty makes Engram
+    // post an empty `model` field and fail with a misleading provider error.
+    portal_cfg.models = models_from_env();
 
     let state = Arc::new(PortalState::new(
         store,
@@ -201,6 +205,56 @@ pub async fn boot(cfg: HarnessConfig) -> Result<Runtime, BootError> {
         provider_socket,
         tasks,
     })
+}
+
+/// The model set every container is told to use, read from this process.
+///
+/// `EMBEDDING_DIM` must match the vector index the store was built with, so it is
+/// validated rather than defaulted silently: a mismatch makes Engram refuse to
+/// start, and it is better to say so here than to debug it inside a container.
+fn models_from_env() -> engram_harness_domain::GlobalEnv {
+    use engram_harness_domain::GlobalEnv;
+
+    let defaults = GlobalEnv::default();
+    let embedding_dim = match env_value("EMBEDDING_DIM") {
+        Some(raw) => match raw.parse::<u32>() {
+            Ok(dim) if dim > 0 => dim,
+            _ => {
+                eprintln!(
+                    "engram-harness: EMBEDDING_DIM={raw:?} is not a positive integer; using {}",
+                    defaults.embedding_dim
+                );
+                defaults.embedding_dim
+            }
+        },
+        None => defaults.embedding_dim,
+    };
+    let models = GlobalEnv {
+        socket_group: env_value("MNEMOS_UNIX_SOCKET_GROUP")
+            .unwrap_or_else(|| "engram".to_owned()),
+        llm_provider: env_value("LLM_PROVIDER").unwrap_or(defaults.llm_provider),
+        llm_model: env_value("LLM_MODEL").unwrap_or(defaults.llm_model),
+        embedding_provider: env_value("EMBEDDING_PROVIDER")
+            .unwrap_or(defaults.embedding_provider),
+        embedding_model: env_value("EMBEDDING_MODEL").unwrap_or(defaults.embedding_model),
+        embedding_dim,
+        decision_model: env_value("MNEMOS_DECISION_MODEL").unwrap_or_default(),
+    };
+    if models.llm_model.is_empty() {
+        eprintln!(
+            "engram-harness: warning: LLM_MODEL is empty; every LLM call will post an \
+             empty model name and fail"
+        );
+    }
+    models
+}
+
+/// One env var, trimmed and treated as absent when empty.
+fn env_value(key: &str) -> Option<String> {
+    std::env::var(key)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
 }
 
 /// Step 5: warm the adapter's runtime-uid cache and report the pair.

@@ -59,9 +59,11 @@ fn data_path(leaf: &str) -> String {
 pub fn instance_env(spec: &InstanceSpec, cfg: &GlobalEnv) -> Vec<String> {
     let id = spec.id.as_str();
     let control = control_socket_path(&spec.id).display().to_string();
+    // One proxy serves every instance, so the path is a constant. The id
+    // travels in `X-Engram-Instance`, which Engram sends on every call.
     let provider_url = format!(
         "http+unix://{}?host=localhost",
-        provider_socket_path(&spec.id).display()
+        provider_socket_path().display()
     );
 
     vec![
@@ -69,7 +71,13 @@ pub fn instance_env(spec: &InstanceSpec, cfg: &GlobalEnv) -> Vec<String> {
         format!("MNEMOS_INSTANCE_ID={id}"),
         format!("MNEMOS_UNIX_SOCKET={control}"),
         format!("MNEMOS_SOCKET={control}"),
-        "MNEMOS_UNIX_SOCKET_MODE=0660".to_owned(),
+        // `0666`: the harness runs OUTSIDE the container as a different uid and
+        // is not in the image's group, so it cannot dial a `0660` socket. Setting
+        // the group does not help either — Engram resolves the group *by name*
+        // inside the container, and the harness's uid is not in it. Filesystem
+        // permission on a busybox of sockets is not the security boundary here;
+        // the mounted directory is, and the portal is the only caller.
+        "MNEMOS_UNIX_SOCKET_MODE=0666".to_owned(),
         format!("MNEMOS_UNIX_SOCKET_GROUP={}", cfg.socket_group),
         "MNEMOS_TCP_ENABLED=0".to_owned(),
         // Storage
@@ -97,8 +105,26 @@ pub fn instance_env(spec: &InstanceSpec, cfg: &GlobalEnv) -> Vec<String> {
         "DEEPSEEK_API_KEY=".to_owned(),
         "ANTHROPIC_API_KEY=".to_owned(),
         // Telemetry — two different systems, both off
-        "MNEMOS_TELEMETRY=0".to_owned(),
+        // Telemetry — two different systems. `HELIX_TELEMETRY_LEVEL` is the
+        // third-party one that egresses; it must be off. `MNEMOS_TELEMETRY` is
+        // Engram's LOCAL counters with no egress, and `/status` derives
+        // `degraded` and `providers.*.errors` from them — setting it to 0 makes a
+        // container with a dead provider report itself healthy.
+        "MNEMOS_TELEMETRY=1".to_owned(),
         "HELIX_TELEMETRY_LEVEL=off".to_owned(),
         "DO_NOT_TRACK=1".to_owned(),
+
+        // Model selection. The HARNESS owns these — one image, one model set —
+        // and the container must not invent them. With `LLM_MODEL` unset Engram
+        // posts an empty `model` field, which the upstream rejects and which
+        // surfaces only as "emotional valence scoring failed", three layers away
+        // from the cause. `EMBEDDING_DIM` matters twice over: it must match the
+        // vector index the store was built with, or Engram refuses to start.
+        format!("LLM_PROVIDER={}", cfg.llm_provider),
+        format!("LLM_MODEL={}", cfg.llm_model),
+        format!("EMBEDDING_PROVIDER={}", cfg.embedding_provider),
+        format!("EMBEDDING_MODEL={}", cfg.embedding_model),
+        format!("EMBEDDING_DIM={}", cfg.embedding_dim),
+        format!("MNEMOS_DECISION_MODEL={}", cfg.decision_model),
     ]
 }

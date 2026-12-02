@@ -7,7 +7,7 @@ use std::path::{Component, Path};
 use bollard::models::{ContainerCreateBody, HostConfig, Mount, MountType};
 use bollard::query_parameters::CreateContainerOptionsBuilder;
 use engram_harness_domain::{
-    container_name, labels, InstanceSpec, CONTAINER_DATA_ROOT, CONTAINER_PROVIDER_DIR,
+    container_name, labels, InstanceSpec, CONTAINER_DATA_ROOT, CONTAINER_PROVIDER_SOCKET,
     CONTAINER_SOCKET_DIR,
 };
 
@@ -86,18 +86,29 @@ pub fn create_body(spec: &InstanceSpec, env: &[String]) -> Result<ContainerCreat
     credential_free(env)?;
 
     let control_parent = spec.control_socket.parent().filter(|path| !path.as_os_str().is_empty());
-    let provider_parent = spec.provider_socket.parent().filter(|path| !path.as_os_str().is_empty());
     let control_parent = control_parent.ok_or_else(|| {
         DockerError::invalid("control socket", "no host parent directory")
     })?;
-    let provider_parent = provider_parent.ok_or_else(|| {
-        DockerError::invalid("provider socket", "no host parent directory")
-    })?;
+
+    // The proxy socket is a *file*, mounted at a fixed path in every container.
+    // `spec.provider_socket` is the host-side path the harness binds; the
+    // container always sees `CONTAINER_PROVIDER_SOCKET`. Docker requires a bind
+    // source to exist, so a missing file is a create-time refusal naming it
+    // rather than a container that boots and cannot reach a provider.
+    if !spec.provider_socket.exists() {
+        return Err(DockerError::invalid(
+            "provider socket",
+            format!(
+                "{} does not exist yet; start the proxy before creating instances",
+                spec.provider_socket.display()
+            ),
+        ));
+    }
 
     let mounts = vec![
         bind(&spec.data_dir, CONTAINER_DATA_ROOT)?,
         bind(control_parent, CONTAINER_SOCKET_DIR)?,
-        bind(provider_parent, CONTAINER_PROVIDER_DIR)?,
+        bind(&spec.provider_socket, CONTAINER_PROVIDER_SOCKET)?,
     ];
 
     Ok(ContainerCreateBody {
@@ -140,11 +151,10 @@ impl Docker {
         let control_parent = control_socket.parent().ok_or_else(|| {
             DockerError::invalid("control socket", "no host parent directory")
         })?;
-        let provider_parent = provider_socket.parent().ok_or_else(|| {
-            DockerError::invalid("provider socket", "no host parent directory")
-        })?;
+        // Only the control socket's *directory* is prepared. The provider socket
+        // is a file the proxy already bound and the harness does not own: it is
+        // mounted as-is, and `create_body` refuses if it is not there yet.
         prepare_dir(control_parent, uid, gid)?;
-        prepare_dir(provider_parent, uid, gid)?;
 
         let effective = InstanceSpec {
             data_dir: data_root,
@@ -189,7 +199,7 @@ mod tests {
     // invariant: I-2 — the name and env a real create uses come from here.
     fn create_renders_the_name_and_env() {
         let spec = fixture_spec();
-        let env = instance_env(&spec, &GlobalEnv { socket_group: "engram".to_owned() });
+        let env = instance_env(&spec, &GlobalEnv::default());
         let body = create_body(&spec, &env).expect("body");
 
         assert_eq!(container_name(&spec.id), "eng-abc123");
@@ -202,7 +212,7 @@ mod tests {
         assert_eq!(mounts.len(), 3);
         assert_eq!(mounts[0].target.as_deref(), Some(CONTAINER_DATA_ROOT));
         assert_eq!(mounts[1].target.as_deref(), Some(CONTAINER_SOCKET_DIR));
-        assert_eq!(mounts[2].target.as_deref(), Some(CONTAINER_PROVIDER_DIR));
+        assert_eq!(mounts[2].target.as_deref(), Some(CONTAINER_PROVIDER_SOCKET));
         assert!(mounts.iter().all(|m| m.read_only == Some(false)));
         assert!(body.exposed_ports.is_none());
     }
@@ -224,7 +234,7 @@ mod tests {
         let spec = fixture_spec();
         let cfg = crate::DockerConfig::default();
         let docker = Docker::connect(&cfg).expect("connect");
-        let env = instance_env(&spec, &GlobalEnv { socket_group: "engram".to_owned() });
+        let env = instance_env(&spec, &GlobalEnv::default());
         docker.create(&spec, &env).await.expect("first create");
         let second = docker.create(&spec, &env).await;
         assert!(matches!(second, Err(DockerError::AlreadyExists { .. })));

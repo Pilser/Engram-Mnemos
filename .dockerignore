@@ -1,0 +1,10 @@
+# The Engram image needs exactly two files from this repo. Without this file
+# Docker sends the whole working tree as build context, which is 5.4 GB here
+# because `target/` is 5.2 GB — the build then sits for minutes "before" doing
+# anything, which looks like a hang or a pull but is a context upload.
+#
+# Whitelist, same style as .gitignore: ignore everything, then re-add the two
+# inputs the Dockerfile copies.
+*
+!bin/engram
+!models/reranker-seed.json

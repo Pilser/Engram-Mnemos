@@ -101,7 +101,8 @@ pub async fn create(
         Ok(created) => created,
         Err(error) => {
             let refusal = docker_refusal(&state.cfg.data_dir, &error);
-            fail_row(state, &id, &refusal, None).await;
+            let name = engram_harness_domain::container_name(&id);
+            fail_row(state, &id, &name, &refusal, None).await;
             return Err(refusal);
         }
     };
@@ -119,7 +120,7 @@ pub async fn create(
                 message: last_error,
                 exit_code: None,
             };
-            fail_row(state, &id, &refusal, None).await;
+            fail_row(state, &id, &created.name, &refusal, None).await;
             return Err(refusal);
         }
         Ok(Ready::Died { exit_code }) => {
@@ -128,12 +129,12 @@ pub async fn create(
                 message: exit_message(exit_code),
                 exit_code,
             };
-            fail_row(state, &id, &refusal, exit_code).await;
+            fail_row(state, &id, &created.name, &refusal, exit_code).await;
             return Err(refusal);
         }
         Err(error) => {
             let refusal = docker_refusal(&state.cfg.data_dir, &error);
-            fail_row(state, &id, &refusal, None).await;
+            fail_row(state, &id, &created.name, &refusal, None).await;
             return Err(refusal);
         }
     }
@@ -144,7 +145,7 @@ pub async fn create(
             message: "could not commit the created instance to running".to_owned(),
         };
         eprintln!("engram-harness-portal: commit_running {}: {error}", id.as_str());
-        fail_row(state, &id, &refusal, None).await;
+        fail_row(state, &id, &created.name, &refusal, None).await;
         return Err(refusal);
     }
 
@@ -176,7 +177,7 @@ pub async fn create(
         },
         sockets: Sockets {
             control: control_socket_path(&id).display().to_string(),
-            provider: provider_socket_path(&id).display().to_string(),
+            provider: provider_socket_path().display().to_string(),
         },
         data_root: state.cfg.data_root(&id).display().to_string(),
     })
@@ -184,7 +185,26 @@ pub async fn create(
 
 /// Record a failed create. The row stays: a `failed` row is the only evidence
 /// an operator has that a boot death happened and why.
-async fn fail_row(state: &PortalState, id: &ExternalId, refusal: &Refusal, exit: Option<i64>) {
+/// Record a create failure, and remove any container the attempt left behind.
+///
+/// A 500 that leaves a running container is worse than the 500: the next create
+/// for the same id reports `409 instance_exists` against a container nobody
+/// asked to keep, and the operator sees a conflict for an instance that never
+/// became reachable.
+async fn fail_row(
+    state: &PortalState,
+    id: &ExternalId,
+    name: &str,
+    refusal: &Refusal,
+    exit: Option<i64>,
+) {
+    // Best effort: a container that was never created removes as a no-op.
+    if let Err(error) = state.docker.remove(name).await {
+        eprintln!(
+            "engram-harness-portal: could not remove {} after a failed create: {error}",
+            name
+        );
+    }
     let message = refusal.message();
     if let Err(error) = state
         .store

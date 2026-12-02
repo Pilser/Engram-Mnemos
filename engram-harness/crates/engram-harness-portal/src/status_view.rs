@@ -15,11 +15,16 @@ pub struct TransportHint {
     pub instance_id: Option<String>,
 }
 
-/// `storage.backend`, or `None` when the payload omitted it.
+/// `storage`, reduced to the one fact worth publishing.
+///
+/// Engram's storage block is `{"ok": bool, "stats": {...authored counts...}}` —
+/// there is **no** `backend` key. An earlier version of this view looked for one
+/// and always published `null`, the same phantom-field mistake as `learning` and
+/// `indexes`. `ok` is the truthful signal: storage answered.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StorageHint {
-    /// Backend name as Engram reported it (`disk`, `memory`, …).
-    pub backend: Option<String>,
+    /// `storage.ok` — whether the daemon could read its own store.
+    pub ok: Option<bool>,
 }
 
 /// The five facts `/instances` publishes about a reachable instance.
@@ -34,7 +39,7 @@ pub struct StatusView {
     pub degraded_kinds: Vec<String>,
     /// `transport.instance_id`.
     pub transport: TransportHint,
-    /// `storage.backend`.
+    /// `storage.ok`.
     pub storage: StorageHint,
     /// The last provider error Engram recorded.
     pub last_error: Option<String>,
@@ -68,11 +73,10 @@ impl StatusView {
                     .map(str::to_owned),
             },
             storage: StorageHint {
-                backend: payload
+                ok: payload
                     .get("storage")
-                    .and_then(|storage| storage.get("backend"))
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_owned),
+                    .and_then(|storage| storage.get("ok"))
+                    .and_then(serde_json::Value::as_bool),
             },
             last_error: payload
                 .get("last_error")
@@ -94,7 +98,7 @@ mod tests {
             "degraded": true,
             "degraded_kinds": ["embedding", "llm"],
             "transport": {"instance_id": "abc123", "unix": {"path": "/run/engram/abc123.sock"}},
-            "storage": {"ok": true, "backend": "disk", "stats": {"engine": "helix"}},
+            "storage": {"ok": true, "stats": {"total_engrams": 3}},
             "last_error": "provider 429",
             "embedding": {"ok": false},
             "indexes": ["ignored"]
@@ -103,7 +107,7 @@ mod tests {
         assert_eq!(view.degraded, Some(true));
         assert_eq!(view.degraded_kinds, vec!["embedding", "llm"]);
         assert_eq!(view.transport.instance_id.as_deref(), Some("abc123"));
-        assert_eq!(view.storage.backend.as_deref(), Some("disk"));
+        assert_eq!(view.storage.ok, Some(true), "storage.ok is the real field");
         assert_eq!(view.last_error.as_deref(), Some("provider 429"));
 
         let serialised = serde_json::to_value(&view).expect("serialise");
@@ -122,8 +126,50 @@ mod tests {
         assert_eq!(view.degraded, None, "absent is not false");
         assert!(view.degraded_kinds.is_empty());
         assert_eq!(view.transport.instance_id, None);
-        assert_eq!(view.storage.backend, None);
+        assert_eq!(view.storage.ok, None);
         assert_eq!(view.last_error, None);
+    }
+
+    /// The bug this test exists for: every field came back `null` against a
+    /// live daemon because the extractor was handed Engram's `{"ok","data"}`
+    /// envelope instead of the inner object. The earlier tests all fed a BARE
+    /// payload, so they asserted the shape the author imagined rather than the
+    /// bytes on the wire.
+    ///
+    /// This asserts the boundary contract: `passthrough::status_of` unwraps
+    /// `data` before calling `from_payload`, so the extractor must see the inner
+    /// object. Feeding it the envelope must NOT be how the caller uses it.
+    #[test]
+    fn the_envelope_wrapper_is_stripped_before_extraction() {
+        // Exactly what Engram's mirror returns.
+        let body = json!({
+            "ok": true,
+            "data": {
+                "degraded": true,
+                "degraded_kinds": ["embedding"],
+                "transport": {"instance_id": "550e8400e29b41d4a716446655440000"},
+                "storage": {"ok": true},
+                "last_error": "embedding: unreachable"
+            }
+        });
+
+        // What the caller must pass (mirrors `passthrough::status_of`).
+        let inner = body.get("data").unwrap_or(&body);
+        let view = StatusView::from_payload(inner);
+        assert_eq!(view.degraded, Some(true));
+        assert_eq!(view.degraded_kinds, vec!["embedding"]);
+        assert_eq!(
+            view.transport.instance_id.as_deref(),
+            Some("550e8400e29b41d4a716446655440000")
+        );
+        assert_eq!(view.storage.ok, Some(true), "storage.ok is the real field");
+        assert_eq!(view.last_error.as_deref(), Some("embedding: unreachable"));
+
+        // And the failure mode, kept as an assertion so the trap stays visible:
+        // handing it the envelope yields all-null, which is what shipped.
+        let wrongly = StatusView::from_payload(&body);
+        assert_eq!(wrongly.degraded, None, "the envelope has no top-level degraded");
+        assert_eq!(wrongly.transport.instance_id, None);
     }
 
     #[test]

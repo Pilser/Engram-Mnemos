@@ -78,14 +78,35 @@ pub(crate) fn prepare_dir(dir: &Path, uid: u32, gid: u32) -> Result<PathBuf, Doc
     Ok(absolute)
 }
 
-/// Recursive chown. Symlinks are changed with `lchown` so the target is never
-/// followed outside the data root.
+/// Recursive chown of a directory, skipping entries this process cannot own.
+///
+/// The socket directory is shared across instances and holds socket files that
+/// a **container** created as its own uid. An unprivileged harness cannot chown
+/// those, and treating that as fatal made the second create fail with
+/// `chown ... Operation not permitted` after the first had claimed the
+/// directory — five concurrent creates produced one runner and four 500s.
+///
+/// A file owned by another user is left alone: it belongs to that container,
+/// and the directory's mode is what decides whether a new socket can be made.
 fn chown_tree(path: &Path, uid: u32, gid: u32) -> io::Result<()> {
     let metadata = std::fs::symlink_metadata(path)?;
-    chown_or_wide(path, uid, gid)?;
+    // Best effort per entry: a failed chown is only fatal if the path itself is
+    // still unusable afterwards, which `verify_writable` decides.
+    let _ = chown_or_wide(path, uid, gid);
     if metadata.is_dir() {
         for entry in std::fs::read_dir(path)? {
-            chown_tree(&entry?.path(), uid, gid)?;
+            let child = entry?.path();
+            let child_meta = match std::fs::symlink_metadata(&child) {
+                Ok(meta) => meta,
+                Err(_) => continue,
+            };
+            // Never follow a symlink out of the tree, and never try to take a
+            // file another uid already owns.
+            if child_meta.is_dir() {
+                chown_tree(&child, uid, gid)?;
+            } else {
+                let _ = chown_or_wide(&child, uid, gid);
+            }
         }
     }
     Ok(())

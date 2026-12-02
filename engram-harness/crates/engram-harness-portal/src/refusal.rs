@@ -294,8 +294,11 @@ pub fn docker_refusal(data_dir: &Path, error: &DockerError) -> Refusal {
             message: "the docker engine is unreachable or refused the request".to_owned(),
         },
         DockerError::Invalid { .. } | DockerError::Decode(_) | DockerError::Io { .. } => {
+            // Carry the detail. The previous text was a fixed "the container
+            // request was malformed", which threw away the one fact needed to fix
+            // it — and a create reported 500 while the container existed.
             Refusal::Internal {
-                message: "the container request was malformed".to_owned(),
+                message: format!("the container request failed: {error}"),
             }
         }
     }

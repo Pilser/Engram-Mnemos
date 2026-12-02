@@ -6,6 +6,7 @@ members = [
     "crates/engram-harness-portal",
     "crates/engram-harness-proxy",
     "crates/engram-harness-app",
+    "crates/engram-harness-testkit",
 ]
 resolver = "2"
 
@@ -24,6 +25,8 @@ engram-harness-portal = { path = "crates/engram-harness-portal" }
 engram-harness-proxy = { path = "crates/engram-harness-proxy" }
 # WP-H06: the binary. Wiring only; it owns no behaviour the crates above lack.
 engram-harness-app = { path = "crates/engram-harness-app" }
+# WP-H07: the verification harness. A binary crate; nothing depends on it.
+engram-harness-testkit = { path = "crates/engram-harness-testkit" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
@@ -46,6 +49,27 @@ bytes = "1"
 # harness free of a system OpenSSL dependency; `json` is only used for the
 # health body and refusal bodies, never to reparse a provider answer.
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+
+# Transitive pin, not a direct dependency. The chain is
+# `tantivy-sstable` -> `zstd` -> `zstd-safe` -> `zstd-sys`.
+#
+# `zstd 0.13.5` hard-requires `zstd-safe = 7.4.1`, and 7.4.1 calls
+# `ZSTD_copyCCtx`/`ZSTD_copyDCtx` unconditionally while requiring
+# `zstd-sys ^2.0.17`. Only 2.2.0 satisfies that, and its bindings define those
+# symbols behind the `experimental` feature only. The build then fails inside
+# the dependency:
+#
+#   error[E0425]: cannot find function `ZSTD_copyCCtx` in crate `zstd_sys`
+#
+# Pinning `zstd-safe` does not help: 0.13.5's requirement is exact and overrides
+# it. Pin the crate that does the requiring. `zstd 0.13.3` wants
+# `zstd-safe ^7.1.0`, which resolves to 7.2.4 — the version that gates the call
+# behind `#[cfg(feature = "experimental")]` — and both are already vendored in
+# the local cargo cache, so this builds offline.
+#
+# This is the pair the Engram root workspace's lockfile resolves and compiles.
+# Remove only after confirming a newer `zstd`/`zstd-safe` pair builds.
+zstd = "=0.13.3"
 
 [workspace.lints.rust]
 # The one permitted `unsafe` is the hyper IO adapter in

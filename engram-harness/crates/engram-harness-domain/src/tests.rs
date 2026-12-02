@@ -10,7 +10,7 @@ use crate::id::{validate_external_id, ExternalId, IdError};
 use crate::labels::{id_from_labels, labels, LABEL_ID, LABEL_STATE};
 use crate::naming::{
     container_name, control_socket_path, data_root, provider_socket_path, CONTAINER_DATA_ROOT,
-    CONTAINER_PROVIDER_DIR, CONTAINER_SOCKET_DIR,
+    CONTAINER_PROVIDER_SOCKET, CONTAINER_SOCKET_DIR,
 };
 use crate::spec::{GlobalEnv, InstanceSpec};
 use crate::state::InstanceState;
@@ -38,9 +38,7 @@ fn id() -> ExternalId {
 }
 
 fn cfg() -> GlobalEnv {
-    GlobalEnv {
-        socket_group: "engram".to_owned(),
-    }
+    GlobalEnv::default()
 }
 
 fn spec(id: &ExternalId) -> InstanceSpec {
@@ -125,12 +123,12 @@ fn t3_one_id_across_naming_and_env() {
     let expected_name = format!("eng-{DASHLESS_UUID}");
     let expected_root = root.join(DASHLESS_UUID);
     let expected_control = format!("{CONTAINER_SOCKET_DIR}/{DASHLESS_UUID}.sock");
-    let expected_provider = format!("{CONTAINER_PROVIDER_DIR}/{DASHLESS_UUID}.sock");
+    let expected_provider = CONTAINER_PROVIDER_SOCKET.to_owned();
 
     assert_eq!(container_name(&id), expected_name);
     assert_eq!(data_root(&root, &id), expected_root);
     assert_eq!(control_socket_path(&id).display().to_string(), expected_control);
-    assert_eq!(provider_socket_path(&id).display().to_string(), expected_provider);
+    assert_eq!(provider_socket_path().display().to_string(), expected_provider);
     assert_eq!(
         env.get("MNEMOS_INSTANCE_ID").map(String::as_str),
         Some(DASHLESS_UUID)
@@ -198,11 +196,11 @@ fn t4_injected_env_complete_keyless_and_absolute() {
         assert!(
             value.starts_with(CONTAINER_DATA_ROOT)
                 || value.starts_with(CONTAINER_SOCKET_DIR)
-                || value.starts_with(CONTAINER_PROVIDER_DIR),
+                || value.starts_with("/run/wrap"),
             "{key}={value} is outside the container data/socket roots"
         );
     }
-    let provider_prefix = format!("http+unix://{CONTAINER_PROVIDER_DIR}/");
+    let provider_prefix = format!("http+unix://{}", CONTAINER_PROVIDER_SOCKET);
     for key in ["OPENAI_BASE_URL", "EMBEDDING_BASE_URL", "MNEMOS_DECISION_BASE_URL"] {
         let value = env.get(key).unwrap_or_else(|| panic!("missing {key}"));
         assert!(

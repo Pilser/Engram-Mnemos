@@ -49,16 +49,6 @@ pub enum ProxyError {
         reason: String,
     },
 
-    /// The socket path names one instance and `X-Engram-Instance` another.
-    /// Corroboration failed, so the request is refused with a `403`.
-    #[error("instance mismatch: socket names {socket}, header names {header}")]
-    IdentityMismatch {
-        /// Instance id derived from the socket path — the authority.
-        socket: String,
-        /// Instance id supplied in `X-Engram-Instance` — corroboration.
-        header: String,
-    },
-
     /// The path is not one of the four suffixes the socket serves.
     #[error("{path} is not a provider path")]
     PathNotAllowed {
@@ -118,7 +108,7 @@ impl ProxyError {
             | Self::CannotProbe { .. }
             | Self::Io { .. }
             | Self::Request(_) => 500,
-            Self::Identity { .. } | Self::IdentityMismatch { .. } => 403,
+            Self::Identity { .. } => 403,
             Self::PathNotAllowed { .. } => 404,
             Self::UpstreamMissing { .. } => 503,
             Self::PathMismatch { .. } => 502,
@@ -134,7 +124,6 @@ impl ProxyError {
             Self::CannotProbe { .. } => "socket_unprobeable",
             Self::Io { .. } => "proxy_io",
             Self::Identity { .. } => "identity_unresolved",
-            Self::IdentityMismatch { .. } => "identity_mismatch",
             Self::PathNotAllowed { .. } => "proxy_unknown_path",
             Self::UpstreamMissing { .. } => "proxy_upstream_missing",
             Self::PathMismatch { .. } => "proxy_path_mismatch",

@@ -41,6 +41,9 @@ pub struct PortalConfig {
     pub refresh_interval: Duration,
     /// Per-probe socket timeout.
     pub status_timeout: Duration,
+    /// Model set injected into every container. The harness owns these: an empty
+    /// `llm_model` makes every LLM call post an empty `model` field and fail.
+    pub models: engram_harness_domain::GlobalEnv,
 }
 
 impl PortalConfig {
@@ -55,6 +58,7 @@ impl PortalConfig {
             create_budget: DEFAULT_CREATE_BUDGET,
             refresh_interval: DEFAULT_REFRESH_INTERVAL,
             status_timeout: DEFAULT_STATUS_TIMEOUT,
+            models: engram_harness_domain::GlobalEnv::default(),
         }
     }
 
@@ -76,13 +80,14 @@ impl PortalConfig {
             .join(format!("{}.sock", id.as_str()))
     }
 
-    /// Host-side provider-proxy socket, whose parent is bind-mounted at
-    /// `/run/wrap`. WP-H04 binds the listener; the portal only points at it.
+    /// Host-side provider-proxy socket. **One for the whole harness**, because
+    /// one proxy process serves every instance; each container mounts this file
+    /// at `/run/wrap/provider.sock` and identifies itself with
+    /// `X-Engram-Instance`. An earlier shape was per-instance, which pointed
+    /// containers at a socket nothing ever bound.
     #[must_use]
-    pub fn provider_socket(&self, id: &ExternalId) -> PathBuf {
-        self.data_dir
-            .join("wrap")
-            .join(format!("{}.sock", id.as_str()))
+    pub fn provider_socket(&self, _id: &ExternalId) -> PathBuf {
+        self.data_dir.join("provider.sock")
     }
 
     /// Whether `path` is inside the configured data dir, so it may be published.
@@ -144,6 +149,7 @@ impl PortalState {
             spec,
             &GlobalEnv {
                 socket_group: self.cfg.socket_group.clone(),
+                ..self.cfg.models.clone()
             },
         )
     }

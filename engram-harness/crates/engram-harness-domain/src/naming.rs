@@ -8,8 +8,17 @@ use crate::id::ExternalId;
 pub const CONTAINER_DATA_ROOT: &str = "/data/helix";
 /// Container-side directory holding control sockets.
 pub const CONTAINER_SOCKET_DIR: &str = "/run/engram";
-/// Container-side directory holding provider-proxy sockets.
-pub const CONTAINER_PROVIDER_DIR: &str = "/run/wrap";
+/// The provider proxy socket, as the container sees it.
+///
+/// **One listener per harness, mounted identically into every container.** The
+/// previous shape pointed each container at `/run/wrap/<id>.sock`, but only one
+/// proxy process exists and it binds `<DATA_DIR>/provider.sock`, so every
+/// container dialled a path nothing listened on and reported
+/// `embedding: unreachable`.
+///
+/// Callers are told apart by the `X-Engram-Instance` header, which Engram sends
+/// on every provider request, rather than by socket path.
+pub const CONTAINER_PROVIDER_SOCKET: &str = "/run/wrap/provider.sock";
 
 /// The one naming function. `eng-<id>`.
 ///
@@ -32,8 +41,9 @@ pub fn control_socket_path(id: &ExternalId) -> PathBuf {
     Path::new(CONTAINER_SOCKET_DIR).join(format!("{}.sock", id.as_str()))
 }
 
-/// Container-side provider socket: `/run/wrap/<id>.sock`.
+/// Container-side provider socket. The same path in every container, because
+/// one proxy serves them all; callers are told apart by `X-Engram-Instance`.
 #[must_use]
-pub fn provider_socket_path(id: &ExternalId) -> PathBuf {
-    Path::new(CONTAINER_PROVIDER_DIR).join(format!("{}.sock", id.as_str()))
+pub fn provider_socket_path() -> PathBuf {
+    PathBuf::from(CONTAINER_PROVIDER_SOCKET)
 }
