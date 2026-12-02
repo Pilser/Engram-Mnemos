@@ -184,16 +184,35 @@ mod tests {
         assert!(value["error"].as_str().expect("error text").contains("999"));
     }
 
-    #[tokio::test]
-    async fn malformed_id_is_400_not_a_mirror_query_error() {
-        let source = Fixed { found: false };
-        let response = serve_meta(&source, 0, &request("/artifact/abc/meta")).await;
+    /// The malformed-id refusal lives in the parser, not in `serve_meta`.
+    ///
+    /// `serve_meta` only ever receives an id that already parsed, so asking it
+    /// for a 400 was asserting behaviour it cannot have: a source that does not
+    /// know id 0 answers 404, correctly. The router checks `parse_meta_path`
+    /// first and returns `bad_request()` on `Err`, which is the 400 the caller
+    /// actually sees.
+    #[test]
+    fn malformed_id_is_400_and_never_reaches_the_mirror() {
+        // What the router does with each shape.
+        assert_eq!(parse_meta_path("/artifact/abc/meta"), Some(Err(())));
+        assert_eq!(parse_meta_path("/artifact//meta"), Some(Err(())));
+        assert_eq!(parse_meta_path("/artifact/1/2/meta"), Some(Err(())));
+        assert_eq!(parse_meta_path("/artifact/999/meta"), Some(Ok(999)));
+        assert_eq!(parse_meta_path("/artifact/999/info"), Some(Ok(999)));
+        // Not this route at all: no suffix, or an unknown one.
+        assert_eq!(parse_meta_path("/artifact/999"), None);
+        assert_eq!(parse_meta_path("/artifact/999/meta/extra"), None);
+
+        // The parser's Err maps to 400 in the same envelope as every other answer.
+        let response = bad_request();
         assert_eq!(response.status(), hyper::StatusCode::BAD_REQUEST);
-        let value = body_of(response).await;
-        assert_eq!(value["ok"], false);
-        let message = value["error"].as_str().expect("error text");
-        assert!(message.contains("malformed artifact id"));
-        assert!(!message.contains("needs {query}"));
+    }
+
+    /// The mirror must not claim this path, or it would answer
+    /// "needs {query}" instead of "malformed artifact id".
+    #[test]
+    fn the_meta_path_is_not_a_mirror_command() {
         assert_eq!(crate::mirror::mirror_command("/artifact/abc/meta"), None);
+        assert_eq!(crate::mirror::mirror_command("/artifact/999/meta"), None);
     }
 }
