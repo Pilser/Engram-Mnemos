@@ -17,6 +17,10 @@ use crate::{response::mirror_response, HttpBody};
 
 /// Why a JSON body was not accepted. Small on purpose: it travels in a
 /// `Result` `Err` arm and must not bloat every success path.
+///
+/// `Debug` is derived so a test can `.expect()` a successful collection; the
+/// variant holds only a size and an error string, so there is nothing to leak.
+#[derive(Debug)]
 pub(crate) enum BodyRejection {
     /// The body (declared or observed) exceeded `MNEMOS_MAX_BODY_BYTES`.
     TooLarge(usize),

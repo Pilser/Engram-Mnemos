@@ -435,14 +435,6 @@ async fn dispatch_cli_rpc(cli: &Arc<Cli>, body: &[u8]) -> hyper::Response<HttpBo
 }
 
 /// One telemetry gauge as a whole number (0 when unset).
-fn gauge(name: &str) -> u64 {
-    mnemos_telemetry::snapshot()
-        .get("gauges")
-        .and_then(|g| g.get(name))
-        .and_then(serde_json::Value::as_f64)
-        .unwrap_or(0.0) as u64
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
