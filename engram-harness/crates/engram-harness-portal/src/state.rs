@@ -21,6 +21,9 @@ pub const DEFAULT_CREATE_BUDGET: Duration = Duration::from_secs(120);
 pub const DEFAULT_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 /// Per-probe cap, so one hung socket cannot stall the refresh loop.
 pub const DEFAULT_STATUS_TIMEOUT: Duration = Duration::from_secs(5);
+/// Budget for a forwarded command. Ingest with three provider calls takes
+/// seconds; the decision timeout alone is 8s by default, so this must exceed it.
+pub const DEFAULT_COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Harness-side settings the portal needs. Canonicalisation of `data_dir` is
 /// the caller's job (WP-H06): a relative path re-resolved from a different CWD
@@ -39,8 +42,17 @@ pub struct PortalConfig {
     pub create_budget: Duration,
     /// Interval of the background liveness refresh.
     pub refresh_interval: Duration,
-    /// Per-probe socket timeout.
+    /// Per-probe socket timeout. This is a **liveness** budget: `/status`,
+    /// `/stats` and `/health` must answer fast or be reported unreachable.
     pub status_timeout: Duration,
+    /// Budget for a forwarded command (`/ingest`, `/recall`, `/reward`, …).
+    ///
+    /// Deliberately separate from `status_timeout`: an ingest calls the
+    /// embedding, LLM and decision providers in sequence and legitimately takes
+    /// seconds, so reusing the 5s probe budget made roughly a third of a
+    /// ten-container fan-out fail with `container_unreachable` for a command that
+    /// was still running.
+    pub command_timeout: Duration,
     /// Model set injected into every container. The harness owns these: an empty
     /// `llm_model` makes every LLM call post an empty `model` field and fail.
     pub models: engram_harness_domain::GlobalEnv,
@@ -58,6 +70,7 @@ impl PortalConfig {
             create_budget: DEFAULT_CREATE_BUDGET,
             refresh_interval: DEFAULT_REFRESH_INTERVAL,
             status_timeout: DEFAULT_STATUS_TIMEOUT,
+            command_timeout: DEFAULT_COMMAND_TIMEOUT,
             models: engram_harness_domain::GlobalEnv::default(),
         }
     }

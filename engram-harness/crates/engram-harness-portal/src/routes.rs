@@ -348,7 +348,10 @@ async fn opaque_route(
     let upstream: UpstreamResponse = forward(
         &state.cfg.control_socket(&id),
         request,
-        state.cfg.status_timeout,
+        // A forwarded command, not a liveness probe: ingest calls three
+        // providers and takes seconds. The probe budget here reported running
+        // commands as `container_unreachable`.
+        state.cfg.command_timeout,
     )
     .await?;
     Ok(crate::respond::verbatim(
