@@ -176,13 +176,28 @@ remote 'chmod +x /opt/engram/engram.new && mv /opt/engram/engram.new /opt/engram
 # means `task=deploy` is the only command anyone runs. The target host has
 # registry access, so this works even though the dev laptop does not.
 
+# The Dockerfile is uploaded every time: a change to it must reach the machine
+# even when `engram:deps` already exists, or the cached base silently keeps the
+# old definition. The stamp decides whether to rebuild.
+upload "$ROOT/engram-harness/deploy/engram-image/Dockerfile.deps" /opt/engram/Dockerfile.deps 0644
+
+stamp=$(sha256sum "$ROOT/engram-harness/deploy/engram-image/Dockerfile.deps" | cut -d' ' -f1)
+remote "cat /opt/engram/.deps.stamp 2>/dev/null" > /tmp/deps.stamp 2>/dev/null || true
 if ! remote 'docker image inspect engram:deps >/dev/null 2>&1'; then
-  echo "engram:deps missing — staging the base image (this is the slow one, ~2 min)"
-  upload "$ROOT/engram-harness/deploy/engram-image/Dockerfile.deps" /opt/engram/Dockerfile.deps 0644
+  rebuild=deps_missing
+elif ! grep -q "${stamp:0:16}" /tmp/deps.stamp 2>/dev/null; then
+  rebuild=deps_changed
+else
+  rebuild=""
+fi
+
+if [ -n "$rebuild" ]; then
+  echo "rebuilding engram:deps ($rebuild) — the slow layer, ~2 min"
   upload "$ROOT/models/reranker-seed.json" /opt/engram/reranker-seed.json 0644
   remote_bg deps 'cd /opt/engram && docker build -f Dockerfile.deps -t engram:deps .'
+  remote "echo $stamp > /opt/engram/.deps.stamp"
 else
-  echo "engram:deps present — reusing cached base"
+  echo "engram:deps present and current — reusing cached base"
 fi
 
 # The binary layer. Kept as a here-doc so the repo does not carry a Dockerfile

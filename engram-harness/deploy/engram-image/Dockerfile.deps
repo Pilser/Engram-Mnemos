@@ -54,7 +54,11 @@ ENV MNEMOS_BACKEND=disk \
     HELIX_TELEMETRY_LEVEL=off \
     DO_NOT_TRACK=1
 
-USER engram:engram
+# NUMERIC, not `engram:engram`. The harness reads `Config.User` from the image
+# to know which uid should own a per-instance data root, and it refuses a named
+# user on purpose: guessing a uid from a name is how a container ends up booting
+# healthy and then silently failing to persist. `engram` is uid 10001 above.
+USER 10001:10001
 WORKDIR /data/helix
 
 # Sockets, not ports: the harness reaches this container over a mounted Unix
