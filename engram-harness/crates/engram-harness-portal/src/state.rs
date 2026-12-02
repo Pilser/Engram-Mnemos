@@ -123,7 +123,7 @@ impl PortalState {
     /// re-derives a container name.
     #[must_use]
     pub fn spec(&self, id: &ExternalId) -> InstanceSpec {
-        let mut spec = InstanceSpec {
+        let placeholder = InstanceSpec {
             id: id.clone(),
             image: self.cfg.image.clone(),
             data_dir: self.cfg.data_root(id),
@@ -131,8 +131,10 @@ impl PortalState {
             provider_socket: self.cfg.provider_socket(id),
             env: Vec::new(),
         };
-        spec.env = self.env(&spec);
-        spec
+        // Render from the placeholder, then store the result: the renderer only
+        // reads the id and paths, never the env it is about to produce.
+        let env = self.env(&placeholder);
+        InstanceSpec { env, ..placeholder }
     }
 
     /// Render the INJECTED env table for a spec. Never carries a provider key.

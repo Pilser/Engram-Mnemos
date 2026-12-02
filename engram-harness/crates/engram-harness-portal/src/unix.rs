@@ -109,7 +109,7 @@ async fn send(
     let headers = response
         .headers()
         .iter()
-        .filter(|(name, _)| !is_hop_by_hop(name))
+        .filter(|(name, _)| !is_hop_by_hop(name.as_str()))
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect();
     let body = response
@@ -127,7 +127,7 @@ async fn send(
 
 /// Hop-by-hop headers are per-connection and must not be relayed. `content-length`
 /// is recomputed by the portal from the body it actually writes.
-fn is_hop_by_hop(name: &HeaderName) -> bool {
+fn is_hop_by_hop(name: &str) -> bool {
     matches!(
         name.as_str(),
         "connection"

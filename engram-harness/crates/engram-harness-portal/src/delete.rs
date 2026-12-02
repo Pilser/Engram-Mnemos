@@ -104,7 +104,7 @@ pub async fn delete(
     if options.purge {
         let confirmed = options.confirm.as_deref().unwrap_or_default();
         if confirmed != id.as_str() {
-            return Err(Refusal::invalid_request(format!(
+            return Err(Refusal::invalid_confirmation(format!(
                 "purge requires confirm={} — the request carried {:?}",
                 id.as_str(),
                 confirmed

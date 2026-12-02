@@ -36,7 +36,10 @@ pub fn is_authorized_headers(headers: &HeaderMap, token: Option<&str>) -> bool {
     let Some(presented) = header.strip_prefix("Bearer ") else {
         return false;
     };
-    constant_time_eq(presented.trim(), expected)
+    // No trimming: a token is compared exactly as presented. Trailing
+    // whitespace is a different credential, and silently accepting it makes
+    // "Bearer <token> " a second valid spelling of the secret.
+    constant_time_eq(presented, expected)
 }
 
 /// Compare two byte strings without an early exit on the first mismatch.

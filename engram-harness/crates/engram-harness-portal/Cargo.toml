@@ -11,7 +11,7 @@ engram-harness-docker.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-thiserror.workspace = true
+# `Refusal` implements `std::error::Error` by hand, so no derive crate is needed.
 # The per-instance control token is a v4 UUID; `uuid` is already a workspace
 # dependency of the domain crate, so this adds nothing to the build graph.
 uuid.workspace = true

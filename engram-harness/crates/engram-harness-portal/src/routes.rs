@@ -177,6 +177,12 @@ async fn dispatch(
             }
             stats_route(state, id).await
         }
+        ["instances", id, "health"] => {
+            if method != Method::GET && method != Method::HEAD {
+                return Err(method_not_allowed(&method, &path));
+            }
+            health_route(state, id).await
+        }
         ["instances", id, rest @ ..] if !rest.is_empty() => {
             opaque_route(state, id, req, &path).await
         }
@@ -278,6 +284,26 @@ async fn stats_route(state: &PortalState, id: &str) -> Result<Response<Body>, Re
             error: Some(message),
         },
     };
+    crate::respond::json_of(StatusCode::OK, &view)
+}
+
+/// Liveness only, as the contract's third extract-and-rebuild route.
+///
+/// `/health` is DB-free by design, so this answers for a container that could
+/// not open its store. It is deliberately **not** the readiness gate.
+async fn health_route(state: &PortalState, id: &str) -> Result<Response<Body>, Refusal> {
+    let id = crate::delete::parse_id(id)?;
+    ensure_known(state, &id).await?;
+    let answer = crate::passthrough::health(
+        &state.cfg.control_socket(&id),
+        None,
+        state.cfg.status_timeout,
+    )
+    .await?;
+    let view = serde_json::json!({
+        "live": answer.reachable,
+        "status": answer.status.as_u16(),
+    });
     crate::respond::json_of(StatusCode::OK, &view)
 }
 

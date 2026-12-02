@@ -126,6 +126,15 @@ impl Refusal {
         }
     }
 
+    /// A destructive request whose `confirm` did not match the instance id.
+    #[must_use]
+    pub fn invalid_confirmation(message: impl Into<String>) -> Self {
+        Self::InvalidRequest {
+            kind: "invalid_confirmation",
+            message: message.into(),
+        }
+    }
+
     /// The HTTP status for this refusal. Never `500` without a named `type`.
     #[must_use]
     pub fn status(&self) -> StatusCode {

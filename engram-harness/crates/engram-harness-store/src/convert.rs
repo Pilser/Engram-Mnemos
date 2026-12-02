@@ -7,7 +7,9 @@ use chrono::{DateTime, Utc};
 use engram_harness_domain::{validate_external_id, InstanceRow, InstanceState};
 
 use crate::error::StoreError;
-use crate::schema::INSTANCE_COLUMNS;
+
+// `INSTANCE_COLUMNS` is referenced in the doc comment below as the column
+// contract; it is not imported here because `repo` builds the SELECT.
 
 // ---------------------------------------------------------------------------
 // Primitive column reads.

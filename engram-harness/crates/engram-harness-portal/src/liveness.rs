@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 use engram_harness_domain::InstanceRow;
 use serde::{Deserialize, Serialize};
 
-use crate::passthrough::stats;use crate::state::PortalState;
+use crate::passthrough::stats;
+use crate::state::PortalState;
 use crate::status_view::StatusView;
 
 /// One instance's last known liveness, as `/instances` publishes it.
