@@ -75,7 +75,10 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: stable
+          # Pinned to the workspace's `rust-toolchain.toml`, not "stable".
+          # turso_core 0.8.4 fails to compile on current stable; see the comment
+          # in `engram-harness/rust-toolchain.toml` for the exact error.
+          toolchain: "1.99.1"
 
       - name: Install sccache
         uses: mozilla-actions/sccache-action@v0.0.9

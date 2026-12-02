@@ -1,2 +1,13 @@
 [toolchain]
-channel = "stable"
+# Pinned, not "stable". `turso_core` 0.8.4 does not compile on the current
+# stable toolchain: `alloc/collections/vec/mod.rs` cfg-splits `DynVec` on
+# `#[cfg(nightly)]`, and on the non-nightly path `DynVec<T> = std::vec::Vec<T>`,
+# so `DynVec::new_in(alloc)` resolves to std's inherent `Vec::new_in` (which
+# demands the unstable `Allocator` trait and a different argument type) instead
+# of turso's `TursoVecInExt` method. Fails as E0308 Global vs DynAllocator in
+# `turso_core/index_method/fts/directory.rs:345`.
+#
+# 1.99.1 is the version the reference workspace (`edu-harness`) pins and builds
+# green with the same turso 0.8.4. Do not float this back to "stable" without
+# re-verifying turso compiles.
+channel = "1.99.1"
