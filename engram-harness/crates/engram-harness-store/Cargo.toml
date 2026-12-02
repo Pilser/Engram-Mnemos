@@ -1,0 +1,16 @@
+[package]
+name = "engram-harness-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+engram-harness-domain.workspace = true
+chrono.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+turso = "0.8"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "fs"] }

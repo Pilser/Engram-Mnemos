@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/engram-harness-domain"]
+members = ["crates/engram-harness-domain", "crates/engram-harness-store"]
 resolver = "2"
 
 [workspace.package]
@@ -8,9 +8,9 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-# `engram-harness-domain` is deliberately NOT declared here yet: cargo warns about
-# an unused workspace dependency, and no other crate depends on it until WP-H02.
-# Add it in the same change that adds its first consumer.
+# WP-H02: the store is the first consumer of the domain crate.
+engram-harness-domain = { path = "crates/engram-harness-domain" }
+engram-harness-store = { path = "crates/engram-harness-store" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
