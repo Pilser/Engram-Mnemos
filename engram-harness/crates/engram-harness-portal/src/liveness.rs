@@ -141,13 +141,15 @@ pub fn liveness_of(cache: &LivenessCache, row: &InstanceRow) -> Liveness {
             ),
         ),
     };
+    // Computed before any field is moved out of `entry`.
+    let status_age_ms = LivenessCache::age_ms(&entry);
     Liveness {
         id: id.to_owned(),
         state: entry.state,
         up,
         degraded,
         degraded_kinds,
-        status_age_ms: LivenessCache::age_ms(&entry),
+        status_age_ms,
         error,
     }
 }
@@ -161,14 +163,17 @@ pub fn liveness_at(cache: &LivenessCache, id: &str) -> Option<Liveness> {
         Some(view) => (true, view.degraded, view.degraded_kinds.clone()),
         None => (false, None, Vec::new()),
     };
+    // Computed before any field is moved out of `entry`.
+    let status_age_ms = LivenessCache::age_ms(&entry);
+    let error = entry.error.clone();
     Some(Liveness {
         id: id.to_owned(),
         state: entry.state,
         up,
         degraded,
         degraded_kinds,
-        status_age_ms: LivenessCache::age_ms(&entry),
-        error: entry.error.clone(),
+        status_age_ms,
+        error,
     })
 }
 

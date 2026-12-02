@@ -129,7 +129,7 @@ async fn send(
 /// is recomputed by the portal from the body it actually writes.
 fn is_hop_by_hop(name: &str) -> bool {
     matches!(
-        name.as_str(),
+        name,
         "connection"
             | "keep-alive"
             | "proxy-authenticate"

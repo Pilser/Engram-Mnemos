@@ -52,11 +52,13 @@ pub async fn show(
     Ok(crate::routes::InstanceDetail {
         id: row.id.as_str().to_owned(),
         state: row.state,
-        docker_name: row.docker_name,
+        docker_name: row.docker_name.clone(),
         created_at: row.created_at.to_rfc3339(),
         restarts: row.restarts,
         exit_code: row.exit_code,
-        last_error: row.last_error,
+        last_error: row.last_error.clone(),
+        // `liveness_of` borrows the row, so it must be computed before any field
+        // is moved out of it.
         liveness: liveness_of(&state.cache, &row),
         data_root: state.cfg.data_root(&row.id).display().to_string(),
     })

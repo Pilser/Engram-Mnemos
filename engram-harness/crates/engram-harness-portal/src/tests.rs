@@ -23,6 +23,7 @@ use crate::liveness::{liveness_of, refresh_once};
 use crate::passthrough::{forward, status_of_with, UpstreamRequest};
 use crate::refusal::Refusal;
 use crate::routes::InstanceSummary;
+use crate::supervisor::Supervisor;
 use crate::testing::{fast_config, state_with, test_id, FakeContainer, FakeDocker, TempDir};
 
 /// A UUID with dashes: 36 bytes, so it is refused as `too long` before any
@@ -90,7 +91,8 @@ async fn a_refusing_socket_is_never_reported_up() {
     assert!(!live.up, "an unreachable socket is never up");
     assert!(live.degraded.is_none(), "never invent degraded=false");
     assert!(live.degraded_kinds.is_empty());
-    let error = live.error.expect("a refusal always says why");
+    // Clone the reason: `live` is consumed below by `InstanceSummary::from`.
+    let error = live.error.clone().expect("a refusal always says why");
     assert!(
         error.contains("refuse01.sock"),
         "the reason names the socket: {error}"
@@ -184,7 +186,10 @@ async fn status_is_rebuilt_and_opaque_routes_are_verbatim() {
 async fn a_dashed_uuid_is_refused_before_docker() {
     let dir = TempDir::new("i1-dashed");
     let docker: Arc<FakeDocker> = Arc::new(FakeDocker::new());
-    let state = state_with(&dir, Arc::clone(&docker), fast_config(&dir)).await;
+    // `state_with` wants `Arc<dyn Supervisor>`; keep the concrete handle so the
+    // test can still assert on the recorded calls.
+    let supervisor: Arc<dyn Supervisor> = Arc::clone(&docker) as Arc<dyn Supervisor>;
+    let state = state_with(&dir, supervisor, fast_config(&dir)).await;
 
     let refusal = match create(
         &state,
@@ -222,7 +227,10 @@ async fn a_dashed_uuid_is_refused_before_docker() {
 async fn a_duplicate_create_is_conflict_and_touches_nothing() {
     let dir = TempDir::new("dup");
     let docker: Arc<FakeDocker> = Arc::new(FakeDocker::new());
-    let state = state_with(&dir, Arc::clone(&docker), fast_config(&dir)).await;
+    // `state_with` wants `Arc<dyn Supervisor>`; keep the concrete handle so the
+    // test can still assert on the recorded calls.
+    let supervisor: Arc<dyn Supervisor> = Arc::clone(&docker) as Arc<dyn Supervisor>;
+    let state = state_with(&dir, supervisor, fast_config(&dir)).await;
 
     let first: CreateResponse = create(
         &state,
