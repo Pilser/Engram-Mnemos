@@ -138,9 +138,48 @@ if changed != 1 { return Err(StoreError::InvalidTransition); }
 
 ## Handoff note
 
-_Not started. Filled by the implementing agent on completion; append, do not replace._
+_Appended by the implementing agent; the plan above is not rewritten._
 
-**Landed:**
-**Tests:**
+**Landed:** `crates/engram-harness-store` — 8 modules + tests, 917 lines, largest 238
+(`repo.rs` 220, `tests.rs` 238). `Cargo.toml` +21.
+
+Schema with `external_id TEXT PRIMARY KEY` as the I-3 guarantee. One
+`Arc<tokio::sync::Mutex<turso::Connection>>`, never a second connection. Pragmas drained via
+`query` before the first table. Forward-only `user_version` steps plus an unconditional
+`CREATE TABLE IF NOT EXISTS` heal batch that does not bump the version. All seven repo ops;
+every state change is one conditional `UPDATE` with a `changed != 1` check.
+
+**Tests:** 10, `cargo test -p engram-harness-store` green in CI `46777138322` (2.42s, real
+turso files). Includes `Send + Sync`, forward-only-step, and a full round-trip.
+
 **Deviations from this doc:**
-**Opened:** (CR-nnn / BUG-nnn, or none)
+- `mark_state` takes no "from" parameter (the doc's signature has none), so source states come
+  from a static per-target transition table. `Running → Running` matches no row, which is the
+  behaviour the doc's test 6 asks for.
+- Duplicate detection uses `ON CONFLICT(external_id) DO NOTHING` + a changed-row count instead
+  of matching a `turso::Error` variant — the variant names were not confirmed.
+- Std-only `TempDir` helper, so `Cargo.lock` gains no dependency.
+- `StoreError::Lock` and the `try_lock` helper exist but no async path calls them; the design
+  uses the infallible `lock().await`.
+- `engram-harness-domain` moved into `[workspace.dependencies]` now that it has a consumer.
+
+**Opened:** blocker on the dependency, resolved — see the toolchain note below.
+
+### Toolchain pin (no CR needed, but read this)
+
+`turso_core` 0.8.4 **does not compile on the current stable toolchain**. It cfg-splits `DynVec`
+on `#[cfg(nightly)]`; on the non-nightly path `DynVec<T> = std::vec::Vec<T>`, so
+`DynVec::new_in(alloc)` resolves to std's unstable inherent `Vec::new_in` rather than turso's
+`TursoVecInExt` method:
+
+```
+error[E0308]: mismatched types
+  --> turso_core-0.8.4/index_method/fts/directory.rs:345
+      buffer: DynVec::new_in(self.allocator.clone()),
+              ^^^^^^^^^^^^^^^^^^ expected `Global`, found `DynAllocator`
+```
+
+The workspace and `harness-ci.yml` are pinned to **1.99.1**, the version the reference
+workspace builds this crate green on. Do not float back to `stable` without re-verifying.
+
+## Handoff note (original template)
