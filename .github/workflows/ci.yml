@@ -17,6 +17,7 @@ on:
           - test-all
           - clippy
           - release
+          - deploy
       crate:
         description: 'Crate for task=check or task=test (e.g. mnemos-core). Required for test.'
         required: false
@@ -135,14 +136,30 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: cargo build (release)
-        if: github.event_name == 'workflow_dispatch' && inputs.task == 'release'
+        if: github.event_name == 'workflow_dispatch' && (inputs.task == 'release' || inputs.task == 'deploy')
         run: cargo build -p mnemos-app --release
 
       - name: Upload engram binary
-        if: github.event_name == 'workflow_dispatch' && inputs.task == 'release'
+        if: github.event_name == 'workflow_dispatch' && (inputs.task == 'release' || inputs.task == 'deploy')
         uses: actions/upload-artifact@v4
         with:
           name: engram-linux-x86_64
           path: target/release/engram
           retention-days: 14
           if-no-files-found: error
+
+      # ── deploy: ship the Engram binary to the long-lived Instabox machine ──
+      #
+      # The image is NOT built here. The machine already has `engram:deps` (base
+      # OS, uid 10001, /data/helix, telemetry off) built once from the harness
+      # Dockerfile; each deploy copies the binary in and rebuilds only that layer.
+      # Shipping a 105 MB binary beats pushing a 128 MB image over a 50 Mbit/s
+      # uplink, and CI stays the only place a binary is built.
+      - name: Deploy to Instabox
+        if: github.event_name == 'workflow_dispatch' && inputs.task == 'deploy'
+        env:
+          INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
+          INSTABOX_MACHINE: ${{ secrets.INSTABOX_MACHINE }}
+          HARNESS_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
+          HARNESS_MACHINE: ${{ secrets.INSTABOX_MACHINE }}
+        run: bash .github/scripts/deploy-instabox.sh

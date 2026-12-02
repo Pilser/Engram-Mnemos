@@ -36,6 +36,7 @@ on:
           - test-all
           - clippy
           - release
+          - deploy
       crate:
         description: 'Crate for task=check or task=test (e.g. engram-harness-domain). Required for test.'
         required: false
@@ -162,14 +163,19 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: cargo build (release)
-        if: github.event_name == 'workflow_dispatch' && inputs.task == 'release'
-        run: cargo build -p engram-harness-app --release
+        if: github.event_name == 'workflow_dispatch' && (inputs.task == 'release' || inputs.task == 'deploy')
+        run: cargo build --workspace --release
 
-      - name: Upload harness binary
-        if: github.event_name == 'workflow_dispatch' && inputs.task == 'release'
+      - name: Upload harness binaries
+        if: github.event_name == 'workflow_dispatch' && (inputs.task == 'release' || inputs.task == 'deploy')
         uses: actions/upload-artifact@v4
         with:
           name: engram-harness-linux-x86_64
-          path: engram-harness/target/release/engram-harness
+          # Both binaries: the supervisor and the invariant checker. The testkit
+          # is what proves a deployed harness works, so shipping one without the
+          # other leaves the box unable to verify itself.
+          path: |
+            engram-harness/target/release/engram-harness
+            engram-harness/target/release/engram-harness-testkit
           retention-days: 14
           if-no-files-found: error

@@ -1,0 +1,65 @@
+# Stage 1 of the Engram image: everything except the binary.
+#
+# This is the artifact that gets **staged** rather than shipped. It carries the
+# heavy, slow-changing layers — base OS, runtime user, data directory, air-gap
+# ENV — and is built once on the target machine. Each CI deploy then adds only
+# the freshly built binary on top (see `Dockerfile.bin` below).
+#
+# Why split: the binary is 105 MB and the base image is 128 MB. Over a 50 Mbit/s
+# uplink, pushing the image per release is minutes; pushing the binary and
+# rebuilding one cached COPY layer is seconds. It also keeps CI the only place a
+# binary is built.
+#
+#   docker build -f Dockerfile.deps -t engram:deps .
+#
+# Debian 13 (glibc 2.41) links forward, so a binary built on ubuntu-24.04
+# (glibc 2.39) runs here.
+
+FROM ubuntu:24.04
+
+# A fixed non-root uid. The harness reads this from the image config at create
+# time and chowns the per-instance data root to it, so a container can persist
+# without the host directory being world-writable.
+ARG ENGRAM_UID=10001
+ARG ENGRAM_GID=10001
+RUN groupadd --gid "${ENGRAM_GID}" engram \
+ && useradd --uid "${ENGRAM_UID}" --gid "${ENGRAM_GID}" \
+            --no-create-home --shell /usr/sbin/nologin engram
+
+# The model seed is probed next to the binary first, then in CWD. Shipping it
+# beside the binary means the reranker works with no network at all.
+COPY reranker-seed.json /usr/local/bin/models/reranker-seed.json
+
+# Per-instance data root. The harness bind-mounts a host directory here, so the
+# path must exist and belong to the runtime uid: Engram's `ensure_data_root` is
+# best-effort and only warns, which would produce a container that boots healthy
+# and then silently fails to persist.
+RUN mkdir -p /data/helix /run/engram /run/wrap \
+ && chown -R "${ENGRAM_UID}:${ENGRAM_GID}" /data/helix /run/engram /run/wrap
+
+# Air-gap defaults. `HELIX_TELEMETRY_LEVEL` is read by the vendored helix-metrics
+# crate on every DB open and DEFAULTS TO ON; leaving it unset lets a container
+# that holds no provider key still post query events to a remote endpoint.
+# `DO_NOT_TRACK` overrides every other helix-metrics setting.
+#
+# `MNEMOS_TELEMETRY` is a DIFFERENT system: Engram's own local counters, no
+# egress. It must stay `1`, not `0`. `/status` derives `degraded` and
+# `providers.*.errors` from those counters, so `0` silently blinds degradation
+# reporting — a container with a dead provider reports `degraded: false, []`
+# and every provider at 0/0.
+ENV MNEMOS_BACKEND=disk \
+    MNEMOS_DATA_ROOT=/data/helix \
+    MNEMOS_TCP_ENABLED=0 \
+    MNEMOS_TELEMETRY=1 \
+    HELIX_TELEMETRY_LEVEL=off \
+    DO_NOT_TRACK=1
+
+USER engram:engram
+WORKDIR /data/helix
+
+# Sockets, not ports: the harness reaches this container over a mounted Unix
+# socket, and the container dials the harness's provider socket for providers.
+VOLUME ["/data/helix"]
+
+ENTRYPOINT ["/usr/local/bin/engram"]
+CMD ["serve"]
