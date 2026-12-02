@@ -27,7 +27,7 @@ use std::time::Duration;
 
 use engram_harness_docker::Inspected;
 use engram_harness_domain::InstanceState;
-use engram_harness_portal::{PortalState, Supervisor};
+use engram_harness_portal::PortalState;
 use tokio::sync::Mutex;
 
 /// How many times one instance may be restarted by this process.
