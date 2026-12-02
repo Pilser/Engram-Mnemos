@@ -1,0 +1,24 @@
+[package]
+name = "engram-harness-portal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+engram-harness-domain.workspace = true
+engram-harness-store.workspace = true
+engram-harness-docker.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+# The per-instance control token is a v4 UUID; `uuid` is already a workspace
+# dependency of the domain crate, so this adds nothing to the build graph.
+uuid.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+http-body-util.workspace = true
+bytes.workspace = true
+
+[lints]
+workspace = true

@@ -1,5 +1,11 @@
 [workspace]
-members = ["crates/engram-harness-domain", "crates/engram-harness-store", "crates/engram-harness-docker"]
+members = [
+    "crates/engram-harness-domain",
+    "crates/engram-harness-store",
+    "crates/engram-harness-docker",
+    "crates/engram-harness-portal",
+    "crates/engram-harness-proxy",
+]
 resolver = "2"
 
 [workspace.package]
@@ -12,6 +18,9 @@ license = "MIT OR Apache-2.0"
 engram-harness-domain = { path = "crates/engram-harness-domain" }
 engram-harness-store = { path = "crates/engram-harness-store" }
 engram-harness-docker = { path = "crates/engram-harness-docker" }
+engram-harness-portal = { path = "crates/engram-harness-portal" }
+# WP-H04: the egress proxy, the only process holding provider keys.
+engram-harness-proxy = { path = "crates/engram-harness-proxy" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
@@ -19,10 +28,18 @@ chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 # WP-H03: Docker supervisor and its Unix-socket readiness probe.
 bollard = "0.21"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time", "io-util", "fs"] }
-hyper = { version = "1", default-features = false, features = ["client", "http1"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time", "io-util", "fs", "sync"] }
+# WP-H05 needs the server half as well: the portal serves HTTP on a TCP
+# listener. `hyper-util` supplies the vetted `TokioIo` adapter, so this
+# workspace never needs a hand-rolled IO shim.
+hyper = { version = "1", default-features = false, features = ["client", "http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 bytes = "1"
+# WP-H04: the proxy is the outbound provider client. `rustls-tls` keeps the
+# harness free of a system OpenSSL dependency; `json` is only used for the
+# health body and refusal bodies, never to reparse a provider answer.
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 
 [workspace.lints.rust]
 # The one permitted `unsafe` is the hyper IO adapter in

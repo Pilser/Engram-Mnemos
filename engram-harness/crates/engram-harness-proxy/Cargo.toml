@@ -9,8 +9,8 @@ engram-harness-domain.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
-# The workspace hyper has client+http1; this crate is the server half.
-hyper = { workspace = true, features = ["server"] }
+# The workspace hyper already enables both halves; the proxy is the server side.
+hyper.workspace = true
 hyper-util.workspace = true
 http-body-util.workspace = true
 bytes.workspace = true
