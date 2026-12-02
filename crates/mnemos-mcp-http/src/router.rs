@@ -15,7 +15,7 @@ use tower::ServiceExt as _;
 use crate::{
     artifact,
     artifact_meta,
-    artifact_upload::{self, ArtifactAttacher, ARTIFACT_UPLOAD_PATH},
+    artifact_upload::{self, ARTIFACT_UPLOAD_PATH},
     auth::is_authorized,
     cli_rpc::handle_local,
     mirror::{handle_mirror, mirror_command},
