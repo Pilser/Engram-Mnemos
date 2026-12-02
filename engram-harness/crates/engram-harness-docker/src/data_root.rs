@@ -5,6 +5,7 @@
 //! a container whose `/health` is green and whose first persist silently
 //! fails. The writability check turns that into one named refusal at create.
 
+use std::fs::Permissions;
 use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
