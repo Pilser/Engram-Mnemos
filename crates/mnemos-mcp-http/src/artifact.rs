@@ -2,12 +2,14 @@
 //!
 //! This route is dispatched before `mirror_command` and before `route_for_path`
 //! so the bytes are never wrapped in the JSON `{"ok":...,"data":...}` envelope.
-//! The response is streaming-shaped but currently uses `Full`: `tokio-util`'s
-//! `io` feature is not a direct dependency of this crate and adding one is
-//! out of scope. Files are capped at 256 MiB.
+//! The body really streams: `file_body::FileBody` implements
+//! `hyper::body::Body` over a `tokio::fs::File` and yields one 64 KiB data
+//! frame per poll. No `tokio-util` dependency (and no whole-file `Vec`) is
+//! involved. Files are capped at 256 MiB by the artifact config.
 
 use super::HttpBody;
-use mnemos_artifacts::{content_disposition, etag_for, etag_matches};
+use crate::file_body::FileBody;
+use mnemos_artifacts::{content_disposition, etag_for, etag_matches, Cas};
 use bytes::Bytes;
 use http_body_util::{BodyExt as _, Full};
 use std::future::Future;
@@ -45,6 +47,30 @@ pub enum ArtifactLookup {
 /// Boxed futures keep this object-safe on Rust 2021 without `async-trait`.
 pub trait ArtifactSource: Send + Sync {
     fn lookup(&self, id: u64) -> Pin<Box<dyn Future<Output = ArtifactLookup> + Send + '_>>;
+
+    /// Engram ids linked to this artifact by a real `AttachedTo` edge.
+    ///
+    /// The default returns an empty list: a source without graph access must
+    /// never invent edges. Only the daemon adapter, which owns a storage
+    /// handle, overrides this with the traversal result.
+    fn attached_to(&self, _id: u64) -> Pin<Box<dyn Future<Output = Vec<u64>> + Send + '_>> {
+        Box::pin(async { Vec::new() })
+    }
+
+    /// CAS used by the streaming upload route (`POST /artifact`).
+    ///
+    /// `None` (the default) means this source cannot stage uploaded bytes;
+    /// the route answers 503 rather than building its own store.
+    fn cas(&self) -> Option<&Cas> {
+        None
+    }
+
+    /// Artifact policy holding `MNEMOS_ARTIFACTS_MAX_BYTES`, the single-file
+    /// ceiling enforced by the streaming upload. Distinct from the JSON body
+    /// limit (`MNEMOS_MAX_BODY_BYTES`, 8 MiB) used by `/cli` and the mirror.
+    fn artifacts_config(&self) -> Option<&mnemos_core::ArtifactsConfig> {
+        None
+    }
 }
 
 /// Default source until the daemon injects a registry. Every id is unknown,
@@ -144,8 +170,15 @@ pub async fn serve_download<B>(
         return gone(&meta.sha256);
     }
     let path = meta.path.expect("path checked above");
-    let bytes = match tokio::fs::read(&path).await {
-        Ok(bytes) => bytes,
+    // Open once here (so a missing/unreadable file is still a clean 410),
+    // then let FileBody read the remaining frames incrementally. The length
+    // is the opened file's truthful metadata, not the graph's cached count.
+    let file = match tokio::fs::File::open(&path).await {
+        Ok(file) => file,
+        Err(_) => return gone(&meta.sha256),
+    };
+    let file_len = match file.metadata().await {
+        Ok(metadata) => metadata.len(),
         Err(_) => return gone(&meta.sha256),
     };
 
@@ -163,7 +196,7 @@ pub async fn serve_download<B>(
     hyper::Response::builder()
         .status(hyper::StatusCode::OK)
         .header(hyper::header::CONTENT_TYPE, mime)
-        .header(hyper::header::CONTENT_LENGTH, bytes.len())
+        .header(hyper::header::CONTENT_LENGTH, file_len)
         .header("etag", &etag)
         .header("content-disposition", content_disposition(&name, inline))
         .header("content-security-policy", "sandbox")
@@ -174,7 +207,7 @@ pub async fn serve_download<B>(
                 meta.artifact_id, meta.storage, meta.kind, meta.sha256
             ),
         )
-        .body(Full::new(Bytes::from(bytes)).boxed())
+        .body(FileBody::new(file).boxed())
         .expect("artifact 200 response builds")
 }
 

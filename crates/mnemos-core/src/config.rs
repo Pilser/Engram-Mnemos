@@ -2,6 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 
+mod limits;
+
+pub use limits::{max_body_bytes_from_env, DEFAULT_MAX_BODY_BYTES};
+
 /// Top-level config: `MnemosConfig::from_env()`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MnemosConfig {
@@ -161,7 +165,7 @@ fn parse_bool_env(name: &str, default: bool) -> bool {
 }
 
 /// Parse a numeric env var, falling back on unset or malformed input.
-fn parse_num_env<T: std::str::FromStr>(name: &str, default: T) -> T {
+pub(crate) fn parse_num_env<T: std::str::FromStr>(name: &str, default: T) -> T {
     std::env::var(name)
         .ok()
         .and_then(|v| v.trim().parse::<T>().ok())
@@ -354,6 +358,10 @@ pub struct ArtifactsConfig {
     /// `MNEMOS_ARTIFACTS_DIR`. Empty = `$MNEMOS_DATA_ROOT/artifacts`, resolved lazily.
     pub dir: String,
     /// `MNEMOS_ARTIFACTS_MAX_BYTES`: per-file ceiling (default 256 MiB).
+    ///
+    /// Distinct from `MNEMOS_MAX_BODY_BYTES` (8 MiB), which caps buffered JSON
+    /// request bodies. This cap applies to single artifacts: inline bytes,
+    /// server-side paths, and the streaming `POST /artifact` route.
     pub max_bytes: i64,
     /// `MNEMOS_ARTIFACTS_ALLOW_EXTERNAL`: allow `storage=file` links to absolute paths.
     pub allow_external: bool,

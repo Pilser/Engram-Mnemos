@@ -69,6 +69,7 @@ pub(crate) fn parse_attach_request(req: &Value) -> Result<AttachRequest, (u16, S
     Ok(AttachRequest {
         path: optional_str(req, "path").map(PathBuf::from),
         bytes: byte_vec(req, "bytes"),
+        staged: None,
         link_url: optional_str(req, "link_url"),
         link_path: optional_str(req, "link_path").map(PathBuf::from),
         title: optional_str(req, "title").unwrap_or_default(),

@@ -58,6 +58,37 @@ pub(crate) fn parse_node_id(response: &serde_json::Value) -> Result<u64> {
     )))
 }
 
+/// Coerce an `.id()` traversal binding to a list of node ids.
+///
+/// Helix returns ids as numbers, numeric strings, `{"$id": …}` objects, or a
+/// single value instead of an array when there is exactly one hit; the
+/// metadata route must not depend on which shape the engine chose.
+pub(crate) fn parse_ids(response: &serde_json::Value, key: &str) -> Vec<u64> {
+    let Some(value) = response.get(key) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut push = |value: &serde_json::Value| {
+        if let Some(id) = json_id(value) {
+            out.push(id);
+        } else if let Some(object) = value.as_object() {
+            if let Some(id) = object.get("$id").or_else(|| object.get("id")) {
+                if let Some(id) = json_id(id) {
+                    out.push(id);
+                }
+            }
+        }
+    };
+    match value {
+        serde_json::Value::Array(items) => items.iter().for_each(&mut push),
+        serde_json::Value::Null => {}
+        other => push(other),
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 /// Coerce a `.count()` terminal to `i64`; tolerates scalar, one-element
 /// array, and `{"count": …}` wrappers.
 pub(crate) fn count_value(value: &serde_json::Value) -> i64 {

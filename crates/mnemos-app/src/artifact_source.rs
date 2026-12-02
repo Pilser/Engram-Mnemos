@@ -45,6 +45,33 @@ impl ArtifactSource for DaemonArtifactSource {
             lookup_from_row(downloads.cas(), downloads.config(), row)
         })
     }
+
+    fn attached_to(&self, id: u64) -> Pin<Box<dyn Future<Output = Vec<u64>> + Send + '_>> {
+        let downloads = Arc::clone(&self.downloads);
+        Box::pin(async move {
+            match downloads.attached_to(id).await {
+                Ok(ids) => ids,
+                Err(error) => {
+                    mnemos_telemetry::global().record(
+                        "mnemos-app",
+                        "artifact_source.attached_to",
+                        false,
+                        &error.to_string(),
+                    );
+                    // A failed lookup is not permission to fabricate edges.
+                    Vec::new()
+                }
+            }
+        })
+    }
+
+    fn cas(&self) -> Option<&Cas> {
+        Some(self.downloads.cas())
+    }
+
+    fn artifacts_config(&self) -> Option<&ArtifactsConfig> {
+        Some(self.downloads.config())
+    }
 }
 
 /// Map the resolver's optional row to an HTTP lookup outcome. An absent row

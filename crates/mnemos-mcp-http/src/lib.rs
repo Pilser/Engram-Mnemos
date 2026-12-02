@@ -7,6 +7,9 @@
 //! | `/mcp` | protocol tools ([`ProtocolTools`]: `recall`/`store`/`contradiction_check`/`consolidate`) |
 //! | `/mcp/tools` | multi-tool ([`MnemosMcpTools`]: `mnemos_ingest`/`mnemos_recall`/`mnemos_reward`/`mnemos_consolidate`/`mnemos_stats`/`help`) |
 //! | `/mcp/cli` | single-tool CLI ([`MnemosServer`]: `mnemos_cli`) |
+//! | `POST /artifact` | streaming raw-byte upload (query metadata, no JSON body) |
+//! | `GET /artifact/<id>` | streamed binary download (ETag, 410 Gone) |
+//! | `GET /artifact/<id>/meta`, `/info` | JSON metadata (aliases) |
 //!
 //! Wiring (grep-verified against `rmcp-3.2.0`
 //! `src/transport/streamable_http_server/tower.rs`): [`StreamableHttpService`]
@@ -27,7 +30,11 @@
 
 mod artifact;
 mod artifact_args;
+mod artifact_meta;
+mod artifact_upload;
 mod auth;
+mod body_limit;
+mod file_body;
 mod client;
 mod cli_args;
 mod cli_rpc;
@@ -168,7 +175,14 @@ pub fn tools_catalog() -> serde_json::Value {
         {"endpoint": "/mcp/cli", "transport": "mcp-streamable-http", "tools": [
             {"name": "engram_cli", "params": "command*, text?, query?, limit?, prev_id?, seq_pos?, follow_seq?, seq_depth?, seq_dir?, attributions?, score?, recall_id?, args? (commands: help, ingest, recall, reward, consolidate, stats, status, feed, document, link, unlink, links, update, forget, domain, attach, find)"}
         ]},
-        {"endpoint": "/<command>", "transport": "http-mirror", "tools": mirror_tools}
+        {"endpoint": "/<command>", "transport": "http-mirror", "tools": mirror_tools},
+        {"endpoint": "/artifact", "transport": "http-binary", "tools": [
+            {"name": "artifact_upload", "params": "POST raw application/octet-stream; query: description*, title?, domain?, kind?, tag?*, attach_engram?*"}
+        ]},
+        {"endpoint": "/artifact/<id>", "transport": "http-binary", "tools": [
+            {"name": "artifact_download", "params": "GET; raw bytes with ETag"},
+            {"name": "artifact_meta", "params": "GET /artifact/<id>/meta|info; JSON metadata"}
+        ]}
     ])
 }
 

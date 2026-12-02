@@ -14,6 +14,8 @@ use tower::ServiceExt as _;
 
 use crate::{
     artifact,
+    artifact_meta,
+    artifact_upload::{self, ArtifactAttacher, ARTIFACT_UPLOAD_PATH},
     auth::is_authorized,
     cli_rpc::handle_local,
     mirror::{handle_mirror, mirror_command},
@@ -41,6 +43,22 @@ pub(crate) async fn handle_request(
     // services; they hit the persistent Cli.
     let path = req.uri().path().to_string();
     let clean = path.split(['?', '#']).next().unwrap_or(&path);
+    // Metadata aliases must be claimed before the download path parser:
+    // `/artifact/<id>` treats any extra slash as a malformed id (400).
+    if let Some(parsed) = artifact_meta::parse_meta_path(clean) {
+        let id = match parsed {
+            Ok(id) => id,
+            Err(()) => return Ok(artifact_meta::bad_request()),
+        };
+        return Ok(artifact_meta::serve_meta(artifact_source.as_ref(), id, &req).await);
+    }
+    // Streaming raw-byte upload. Dispatched before the mirror so the octet
+    // stream is never parsed as JSON or as a mirror verb.
+    if clean == ARTIFACT_UPLOAD_PATH {
+        return Ok(
+            artifact_upload::handle_upload(artifact_source.as_ref(), rpc_cli.as_ref(), req).await,
+        );
+    }
     // Binary artifact delivery must precede the JSON mirror envelope.
     if let Some(parsed) = artifact::parse_artifact_path(clean) {
         let id = match parsed {

@@ -164,6 +164,7 @@ impl MnemosMcpTools {
         Parameters(params): Parameters<AttachParams>,
     ) -> Result<String, ErrorData> {
         let request = mnemos_cli::AttachRequest {
+            staged: None,
             path: params.path.map(PathBuf::from),
             bytes: params.bytes,
             link_url: params.link_url,

@@ -25,9 +25,10 @@ mod queries;
 mod queries_find;
 mod register;
 mod rows;
+mod size_limit;
 mod source;
 
-pub use cas::{Cas, StoredFile};
+pub use cas::{Cas, StagedWrite, StoredFile};
 pub use download::{content_disposition, etag_for, etag_matches};
 pub use find::{FindHit, FindQuery};
 pub use register::{RegisterRequest, RegisterOutcome, ArtifactRegistry};

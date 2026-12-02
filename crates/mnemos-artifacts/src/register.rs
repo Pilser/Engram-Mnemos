@@ -4,6 +4,7 @@ use crate::mime::{
 };
 use crate::queries::*;
 use crate::rows::{artifact_from_row, count_value, first_row, json_id, parse_node_id};
+use crate::size_limit::check_artifact_size;
 use crate::{storage_error, to_i64};
 use chrono::Utc;
 use mnemos_core::{Artifact, ArtifactsConfig, MnemosError, Result};
@@ -46,10 +47,16 @@ fn validate_external(path: &Path, config: &ArtifactsConfig) -> Result<PathBuf> {
 // ---------------------------------------------------------------------------
 
 /// Inputs to one artifact registration. Exactly one of `path`, `bytes`,
-/// `link_url`, `link_path` should be set.
+/// `staged`, `link_url`, `link_path` should be set.
 pub struct RegisterRequest {
     pub path: Option<PathBuf>,
     pub bytes: Option<Vec<u8>>,
+    /// Bytes already streamed into the CAS by a caller (`POST /artifact`).
+    ///
+    /// The CAS write happened incrementally, so registration must NOT copy the
+    /// file a second time: [`ArtifactRegistry::register`] finds the existing
+    /// CAS file by digest and registers metadata only.
+    pub staged: Option<crate::cas::StoredFile>,
     pub link_url: Option<String>,
     pub link_path: Option<PathBuf>,
     pub title: String,
@@ -288,7 +295,11 @@ impl ArtifactRegistry {
             });
         }
         if let Some(path) = &req.path {
-            let stored = self.cas.store_from_path(path).await?;
+            // `store_from_path_limited` stats and refuses before copying.
+            let stored = self
+                .cas
+                .store_from_path_limited(path, self.config.max_bytes)
+                .await?;
             let ext = extension_of_path(path);
             let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
             // CAS locator derives from the digest, never from user text.
@@ -309,6 +320,8 @@ impl ArtifactRegistry {
             });
         }
         if let Some(bytes) = &req.bytes {
+            let size = i64::try_from(bytes.len()).unwrap_or(i64::MAX);
+            check_artifact_size(size, self.config.max_bytes)?;
             let stored = self.cas.store_from_bytes(bytes).await?;
             let locator = format!("cas://{}", stored.sha256);
             return Ok(Resolved {
@@ -326,8 +339,28 @@ impl ArtifactRegistry {
                 by_sha: true,
             });
         }
+        if let Some(staged) = &req.staged {
+            // The bytes are already durable in the CAS; a streamed upload must
+            // not be re-copied on the way to a node.
+            check_artifact_size(staged.size_bytes, self.config.max_bytes)?;
+            let locator = format!("cas://{}", staged.sha256);
+            return Ok(Resolved {
+                sha256: staged.sha256.clone(),
+                storage: "cas".to_string(),
+                locator,
+                size_bytes: staged.size_bytes,
+                mime: mime_for_extension(&req.kind).to_string(),
+                kind: if req.kind.is_empty() {
+                    "other".to_string()
+                } else {
+                    req.kind.clone()
+                },
+                source_uri: "stream".to_string(),
+                by_sha: true,
+            });
+        }
         Err(MnemosError::Config(
-            "artifact register needs path, bytes, link_url or link_path".to_string(),
+            "artifact register needs path, bytes, staged, link_url or link_path".to_string(),
         ))
     }
 

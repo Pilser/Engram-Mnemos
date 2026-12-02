@@ -5,6 +5,7 @@ use std::sync::Arc;
 use mnemos_cli::Cli;
 
 use crate::{
+    body_limit::collect_json_body,
     cli_rpc::execute_cli_value,
     request::query_to_json,
     response::mirror_response,
@@ -79,6 +80,9 @@ fn mirror_help() -> serde_json::Value {
         },
         "not_exposed": ["serve", "mcp-server", "mcp-tools"],
         "binary_exception": "GET /artifact/<id> returns raw bytes (Content-Type from the artifact, strong ETag, 410 Gone when bytes are missing). It is dispatched before this JSON envelope; ?download=1 forces attachment.",
+        "streaming_upload": "POST /artifact with Content-Type: application/octet-stream streams the raw body into the CAS; metadata is in query params: description*, title?, domain?, kind?, tag? (repeatable), attach_engram? (repeatable). Exempt from MNEMOS_MAX_BODY_BYTES. Returns the /attach shape.",
+        "metadata_routes": "GET /artifact/<id>/meta and /artifact/<id>/info return {ok, data:{artifact_id, sha256, storage, kind, mime, title, size_bytes, attached_to}} as JSON.",
+        "body_limit": "JSON bodies on /cli and the mirror routes are capped by MNEMOS_MAX_BODY_BYTES (default 8 MiB); oversized bodies get 413 with an {ok:false,...} envelope. Separate: MNEMOS_ARTIFACTS_MAX_BYTES (256 MiB) caps a single artifact on POST /artifact and on registration; oversized artifacts also get 413.",
         "note": "learning is load-bearing: recall returns recall_id; reward it (score -1.0..1.0) exactly like the local CLI. Unrewarded remote recall == unrewarded local recall.",
     })
 }
@@ -101,38 +105,34 @@ pub(crate) async fn handle_mirror(
     let query = req.uri().query().map(str::to_string);
     let mut payload = query_to_json(query.as_deref());
     if *method == hyper::Method::POST {
-        match http_body_util::BodyExt::collect(req.into_body()).await {
-            Ok(body) => {
-                let bytes = body.to_bytes();
-                if !bytes.is_empty() {
-                    match serde_json::from_slice::<serde_json::Value>(&bytes) {
-                        Ok(serde_json::Value::Object(map)) => {
-                            if let Some(obj) = payload.as_object_mut() {
-                                for (k, v) in map {
-                                    obj.insert(k, v);
-                                }
-                            }
-                        }
-                        Ok(_) => {
-                            return mirror_response(
-                                400,
-                                serde_json::json!({"ok": false, "error": "body must be a JSON object"}),
-                            );
-                        }
-                        Err(e) => {
-                            return mirror_response(
-                                400,
-                                serde_json::json!({"ok": false, "error": format!("bad json: {e}")}),
-                            );
+        // One bounded collector for every JSON mirror route (including
+        // `/attach`): `MNEMOS_MAX_BODY_BYTES`, checked before and during read.
+        let bytes =
+            match collect_json_body(req, mnemos_core::max_body_bytes_from_env()).await {
+                Ok(bytes) => bytes,
+                Err(rejection) => return rejection.into_response(),
+            };
+        if !bytes.is_empty() {
+            match serde_json::from_slice::<serde_json::Value>(&bytes) {
+                Ok(serde_json::Value::Object(map)) => {
+                    if let Some(obj) = payload.as_object_mut() {
+                        for (k, v) in map {
+                            obj.insert(k, v);
                         }
                     }
                 }
-            }
-            Err(e) => {
-                return mirror_response(
-                    400,
-                    serde_json::json!({"ok": false, "error": format!("read body: {e}")}),
-                );
+                Ok(_) => {
+                    return mirror_response(
+                        400,
+                        serde_json::json!({"ok": false, "error": "body must be a JSON object"}),
+                    );
+                }
+                Err(e) => {
+                    return mirror_response(
+                        400,
+                        serde_json::json!({"ok": false, "error": format!("bad json: {e}")}),
+                    );
+                }
             }
         }
     }
@@ -180,9 +180,26 @@ mod tests {
         for (path, command) in MIRROR_COMMANDS {
             assert_eq!(mirror_command(path), Some(*command), "path {path}");
         }
-        // The binary route is not a mirror, and unknown paths stay unknown.
+        // The binary route, the streaming upload and the metadata aliases are
+        // not mirror verbs; unknown paths stay unknown.
         assert_eq!(mirror_command("/artifact/42"), None);
+        assert_eq!(mirror_command("/artifact"), None);
+        assert_eq!(mirror_command("/artifact/42/meta"), None);
+        assert_eq!(mirror_command("/artifact/42/info"), None);
         assert_eq!(mirror_command("/nope"), None);
+    }
+
+    /// The metadata route is dispatched before `mirror_command`; if it ever
+    /// fell through, the mirror parser would answer 400 "needs {query}".
+    #[test]
+    fn metadata_aliases_are_never_parsed_as_mirror_verbs() {
+        for path in ["/artifact/42/meta", "/artifact/42/info"] {
+            assert_eq!(mirror_command(path), None, "path {path}");
+            assert!(
+                crate::artifact_meta::parse_meta_path(path).is_some(),
+                "path {path} must be claimed by the metadata route"
+            );
+        }
     }
 
     #[test]

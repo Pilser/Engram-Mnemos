@@ -65,6 +65,31 @@ impl Cas {
     ///
     /// Returns [`MnemosError::Storage`] on filesystem I/O failure.
     pub async fn store_from_path(&self, src: &Path) -> Result<StoredFile> {
+        // Unbounded by default: callers that own a policy pass a finite cap
+        // through `store_from_path_limited` instead.
+        self.store_from_path_limited(src, i64::MAX).await
+    }
+
+    /// Stage an existing file, refusing it before any copy when it exceeds
+    /// `max_bytes` (`MNEMOS_ARTIFACTS_MAX_BYTES` from the artifact policy).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MnemosError::ArtifactTooLarge`] when the source is oversized,
+    /// and [`MnemosError::Storage`] on filesystem I/O failure.
+    pub async fn store_from_path_limited(
+        &self,
+        src: &Path,
+        max_bytes: i64,
+    ) -> Result<StoredFile> {
+        let source_size = std::fs::metadata(src).map_err(storage_error)?.len();
+        let size_bytes = i64::try_from(source_size).unwrap_or(i64::MAX);
+        if size_bytes > max_bytes {
+            return Err(MnemosError::ArtifactTooLarge {
+                size_bytes,
+                max_bytes,
+            });
+        }
         let tmp_dir = self.root.join("tmp");
         tokio::fs::create_dir_all(&tmp_dir)
             .await
@@ -122,6 +147,29 @@ impl Cas {
         let size_bytes = i64::try_from(bytes.len())
             .map_err(|_| MnemosError::Internal(format!("artifact too large: {} bytes", bytes.len())))?;
         self.commit(&sha256, size_bytes, &tmp).await
+    }
+
+    /// Begin an incremental CAS write.
+    ///
+    /// The writer hashes and writes each chunk as it arrives (e.g. one HTTP
+    /// body frame), so a caller streaming a large payload never holds more
+    /// than one chunk in memory. [`StagedWrite::finish`] commits through the
+    /// same [`Cas::commit`] as the buffered writers, producing identical bytes
+    /// and an identical digest.
+    pub async fn begin_write(&self) -> Result<StagedWrite> {
+        let tmp_dir = self.root.join("tmp");
+        tokio::fs::create_dir_all(&tmp_dir)
+            .await
+            .map_err(storage_error)?;
+        let tmp = tmp_dir.join(self.tmp_name());
+        let staged = tokio::fs::File::create(&tmp).await.map_err(storage_error)?;
+        Ok(StagedWrite {
+            root: self.root.clone(),
+            staged,
+            tmp,
+            hasher: Sha256::new(),
+            size_bytes: 0,
+        })
     }
 
     /// Finish a staged file: create shard dirs, dedupe, then atomic rename.
@@ -214,74 +262,102 @@ impl Cas {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// An incremental CAS write, fed by [`StagedWrite::write`] one chunk at a time.
+///
+/// End it with [`StagedWrite::finish`] to commit, or [`StagedWrite::abort`] to
+/// discard and remove the staged file (e.g. after an oversized upload).
+/// Dropping it without either leaves an orphaned file in `root/tmp`; the next
+/// commit ignores it, exactly as with the other writers.
+pub struct StagedWrite {
+    root: PathBuf,
+    staged: tokio::fs::File,
+    tmp: PathBuf,
+    hasher: Sha256,
+    size_bytes: i64,
+}
 
-    fn temp_root() -> PathBuf {
-        let root = std::env::temp_dir().join(format!(
-            "mnemos-artifacts-{}-{}",
-            std::process::id(),
-            TMP_SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&root).expect("create test root");
-        root
+impl StagedWrite {
+    /// Feed one chunk. Chunk boundaries are irrelevant to the digest: the
+    /// hasher and the file see the same byte sequence in the same order.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MnemosError::Storage`] on filesystem I/O failure.
+    pub async fn write(&mut self, chunk: &[u8]) -> Result<()> {
+        if chunk.is_empty() {
+            return Ok(());
+        }
+        self.hasher.update(chunk);
+        self.staged
+            .write_all(chunk)
+            .await
+            .map_err(storage_error)?;
+        self.size_bytes = self
+            .size_bytes
+            .saturating_add(i64::try_from(chunk.len()).unwrap_or(0));
+        Ok(())
     }
 
-    fn cleanup(root: &Path) {
-        let _ = std::fs::remove_dir_all(root);
+    /// Feed one chunk, refusing the whole artifact as soon as the running
+    /// total passes `max_bytes` (`MNEMOS_ARTIFACTS_MAX_BYTES`). The oversized
+    /// chunk is not written; call [`StagedWrite::abort`] to remove the temp
+    /// file before returning an error to the caller.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MnemosError::ArtifactTooLarge`] on an oversized payload and
+    /// [`MnemosError::Storage`] on filesystem I/O failure.
+    pub async fn write_limited(&mut self, chunk: &[u8], max_bytes: i64) -> Result<()> {
+        let projected = self
+            .size_bytes
+            .saturating_add(i64::try_from(chunk.len()).unwrap_or(i64::MAX));
+        if projected > max_bytes {
+            return Err(MnemosError::ArtifactTooLarge {
+                size_bytes: projected,
+                max_bytes,
+            });
+        }
+        self.write(chunk).await
     }
 
-    #[test]
-    fn path_for_validates_hash_and_normalises_case() {
-        let cas = Cas::new(PathBuf::from("/tmp/mnemos-artifacts-validation"));
-        let lower = "a".repeat(64);
-        assert_eq!(cas.path_for(&lower), Some(cas.root.join("aa").join("aa").join(&lower)));
-        assert_eq!(
-            cas.path_for(&"A".repeat(64)),
-            Some(cas.root.join("aa").join("aa").join(&lower))
-        );
-        assert!(cas.path_for("../").is_none());
-        assert!(cas.path_for(&"a".repeat(63)).is_none());
-        assert!(cas.path_for(&"a".repeat(65)).is_none());
-        assert!(cas.path_for(&"g".repeat(64)).is_none());
-        let with_nul = "a".repeat(63) + "\0";
-        assert!(cas.path_for(&with_nul).is_none());
+    /// Discard an unfinished write, removing its temp file.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MnemosError::Storage`] when the temp file cannot be removed.
+    pub async fn abort(self) -> Result<()> {
+        // `staged` is dropped here; on Windows a open handle would block
+        // removal, so close it explicitly before unlinking.
+        let StagedWrite { staged, tmp, .. } = self;
+        drop(staged);
+        match tokio::fs::remove_file(&tmp).await {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(storage_error(error)),
+        }
     }
 
-    #[test]
-    fn to_hex_matches_known_sha256() {
-        let digest = Sha256::digest(b"abc");
-        assert_eq!(
-            to_hex(digest),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
-    }
-
-    #[tokio::test]
-    async fn store_from_bytes_twice_writes_one_file() {
-        let root = temp_root();
-        let cas = Cas::new(root.clone());
-        let bytes = b"hello artifacts";
-        let first = cas.store_from_bytes(bytes).await.expect("first store");
-        assert!(!first.existed);
-        let second = cas.store_from_bytes(bytes).await.expect("second store");
-        assert!(second.existed);
-        assert_eq!(first.sha256, second.sha256);
-        assert_eq!(first.size_bytes, 15);
-        assert_eq!(first.size_bytes, second.size_bytes);
-        assert_eq!(cas.scan().expect("scan"), vec![first.sha256.clone()]);
-        let opened = cas.open(&first.sha256).await.expect("open stored bytes");
-        drop(opened);
-        cleanup(&root);
-    }
-
-    #[tokio::test]
-    async fn tmp_dir_is_inside_root() {
-        let root = temp_root();
-        let cas = Cas::new(root.clone());
-        let _ = cas.store_from_bytes(b"x").await.expect("store");
-        assert!(cas.root.join("tmp").starts_with(&cas.root));
-        cleanup(&root);
+    /// Sync the staged bytes and commit them to the CAS.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MnemosError::Storage`] on filesystem I/O failure or
+    /// [`MnemosError::Internal`] when the digest fails validation.
+    pub async fn finish(self) -> Result<StoredFile> {
+        let StagedWrite {
+            root,
+            mut staged,
+            tmp,
+            hasher,
+            size_bytes,
+        } = self;
+        let sha256 = to_hex(hasher.finalize());
+        // Durability before anything references these bytes.
+        staged.sync_all().await.map_err(storage_error)?;
+        drop(staged);
+        Cas { root }.commit(&sha256, size_bytes, &tmp).await
     }
 }
+
+#[cfg(test)]
+mod tests;

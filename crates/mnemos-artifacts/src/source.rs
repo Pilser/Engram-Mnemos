@@ -5,8 +5,8 @@
 
 use crate::{
     cas::Cas,
-    queries::get_artifact,
-    rows::{artifact_from_row, first_row},
+    queries::{get_artifact, list_engrams_for_artifact},
+    rows::{artifact_from_row, first_row, parse_ids},
     storage_error, to_i64,
 };
 use mnemos_core::{ArtifactsConfig, MnemosError, Result};
@@ -89,6 +89,26 @@ impl ArtifactDownloads {
             kind: artifact.kind,
             title: artifact.title,
         }))
+    }
+
+    /// Engram ids with an `AttachedTo` edge to this artifact, from the graph.
+    ///
+    /// A real traversal, never inferred from titles or descriptions. An
+    /// artifact with no edges yields an empty list.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MnemosError`] on id overflow or query failure.
+    pub async fn attached_to(&self, id: u64) -> Result<Vec<u64>> {
+        let request = list_engrams_for_artifact(to_i64(id)?).map_err(storage_error)?;
+        let response: serde_json::Value = self
+            .storage
+            .client()
+            .query(request)
+            .send()
+            .await
+            .map_err(storage_error)?;
+        Ok(parse_ids(&response, "engrams"))
     }
 }
 

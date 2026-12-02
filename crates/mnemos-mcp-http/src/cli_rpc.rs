@@ -7,13 +7,14 @@ use http_body_util::{BodyExt as _, Full};
 use mnemos_cli::{Cli, ForgetOptions, ForgetTarget, UpdatePatch, UpdateTarget};
 
 use crate::{
+    body_limit::collect_json_body,
     cli_args::{
         parse_attach, parse_attach_request, parse_document_op, parse_domain_op, parse_feed,
         parse_find_options, parse_forget, parse_link, parse_links, parse_unlink, parse_update,
         string_list, DocumentOp, DomainOp,
     },
     request::{get_bool, get_f64, get_f64_vec, get_str, get_u64},
-    response::{json_response, HttpBody},
+    response::{json_response, mirror_response, HttpBody},
     CLI_RPC_PATH, HEALTH_PATH,
 };
 
@@ -48,13 +49,21 @@ pub(crate) async fn handle_local(
                 .expect("405 builds"),
         );
     }
-    let body = match http_body_util::BodyExt::collect(req.into_body()).await {
-        Ok(b) => b.to_bytes(),
-        Err(e) => {
-            return Some(json_response(serde_json::json!({"ok": false, "error": format!("read body: {e}")})));
-        }
+    let body = match collect_json_body(req, mnemos_core::max_body_bytes_from_env()).await {
+        Ok(bytes) => bytes,
+        Err(rejection) => return Some(rejection.into_response()),
     };
     Some(dispatch_cli_rpc(cli, &body).await)
+}
+
+/// Map an executor error to an HTTP status. Oversized artifacts are a caller
+/// error with a dedicated 413 (from `MNEMOS_ARTIFACTS_MAX_BYTES`); everything
+/// else keeps the existing 500 convention of `execute_cli_value`.
+fn status_for_error(error: &mnemos_core::MnemosError) -> u16 {
+    match error {
+        mnemos_core::MnemosError::ArtifactTooLarge { .. } => 413,
+        _ => 500,
+    }
 }
 
 /// Execute one CLI command against the running daemon's `Cli`, returning the
@@ -372,7 +381,10 @@ pub(crate) async fn execute_cli_value(
             cli.attach(request)
                 .await
                 .map(|outcome| serde_json::to_value(&outcome).unwrap_or_default())
-                .map_err(|e| (500, e.to_string()))
+                .map_err(|e| {
+                    let status = status_for_error(&e);
+                    (status, e.to_string())
+                })
         }
         "find" => {
             let options = parse_find_options(req)?;
@@ -409,9 +421,15 @@ async fn dispatch_cli_rpc(cli: &Arc<Cli>, body: &[u8]) -> hyper::Response<HttpBo
     };
     match execute_cli_value(cli, &req).await {
         Ok(data) => json_response(serde_json::json!({"ok": true, "data": data})),
-        Err((_status, error)) => {
+        Err((status, error)) => {
             mnemos_telemetry::global().record("mnemos-mcp-http", "cli_rpc", false, &error);
-            json_response(serde_json::json!({"ok": false, "error": error}))
+            if status == 413 {
+                // New caller-error case: the legacy endpoint stays 200 for
+                // everything else, but an oversized artifact must be a 413.
+                mirror_response(413, serde_json::json!({"ok": false, "error": error}))
+            } else {
+                json_response(serde_json::json!({"ok": false, "error": error}))
+            }
         }
     }
 }

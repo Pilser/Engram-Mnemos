@@ -161,6 +161,22 @@ pub(crate) fn list_artifacts_for_engram(engram_id: i64) {
         .returning(["artifacts"])
 }
 
+/// Engrams pointing at one artifact through `AttachedTo` edges (the reverse
+/// direction of [`list_artifacts_for_engram`]). Static label, no caller text
+/// in the traversal.
+#[query]
+pub(crate) fn list_engrams_for_artifact(artifact_id: i64) {
+    let _ = &artifact_id;
+    read_batch()
+        .var_as(
+            "engrams",
+            g().n(NodeRef::param("artifact_id"))
+                .out(Some("AttachedTo"))
+                .id(),
+        )
+        .returning(["engrams"])
+}
+
 /// Caption and ordinal live on the edge, allowing one file to be "Figure 1"
 /// in one chunk and "Figure A" in another.
 #[query]

@@ -20,6 +20,13 @@ use mnemos_core::{MnemosError, Result};
 pub struct AttachRequest {
     pub path: Option<PathBuf>,
     pub bytes: Option<Vec<u8>>,
+    /// Bytes already committed to the CAS by a streaming upload. Carried so the
+    /// registry registers metadata without copying the file a second time.
+    ///
+    /// Not part of the serde wire format: this is an in-process handoff, and
+    /// callers over HTTP/MCP always send `bytes` or `path` instead.
+    #[serde(skip)]
+    pub staged: Option<mnemos_artifacts::StoredFile>,
     pub link_url: Option<String>,
     pub link_path: Option<PathBuf>,
     pub title: String,
@@ -37,6 +44,7 @@ impl From<AttachRequest> for RegisterRequest {
         Self {
             path: req.path,
             bytes: req.bytes,
+            staged: req.staged,
             link_url: req.link_url,
             link_path: req.link_path,
             title: req.title,
@@ -292,5 +300,27 @@ mod tests {
         assert_eq!(mapped.attach_to, vec![3, 4]);
         assert_eq!(mapped.supersedes, Some(2));
         assert_eq!(mapped.caption, "Figure 1");
+        // A normal attach has no pre-committed CAS file.
+        assert!(mapped.staged.is_none());
+    }
+
+    /// The streamed-upload handoff survives the `AttachRequest` →
+    /// `RegisterRequest` conversion, so the registry never re-copies bytes.
+    #[test]
+    fn staged_bytes_survive_the_mapping() {
+        let staged = mnemos_artifacts::StoredFile {
+            sha256: "a".repeat(64),
+            size_bytes: 3,
+            existed: false,
+        };
+        let request = AttachRequest {
+            staged: Some(staged.clone()),
+            description: "streamed".to_string(),
+            ..AttachRequest::default()
+        };
+        let mapped = RegisterRequest::from(request);
+        assert_eq!(mapped.staged, Some(staged));
+        assert!(mapped.path.is_none());
+        assert!(mapped.bytes.is_none());
     }
 }

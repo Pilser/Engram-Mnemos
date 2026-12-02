@@ -27,6 +27,7 @@ fn request(bytes: Option<Vec<u8>>, title: &str, link_url: Option<String>) -> Reg
     RegisterRequest {
         path: None,
         bytes,
+        staged: None,
         link_url,
         link_path: None,
         title: title.to_string(),
@@ -169,4 +170,47 @@ async fn c5_bytes_before_node_and_missing_bytes() {
         .expect("cas path resolves")
         .expect("cas storage has a local path");
     assert!(!resolved.is_file(), "byte route must report Gone (410)");
+}
+
+/// Job 5 — `MNEMOS_ARTIFACTS_MAX_BYTES` is enforced by the registration path,
+/// not just the pure helper: inline bytes over the cap are refused before any
+/// CAS write, and a payload exactly at the cap is accepted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn artifact_max_bytes_gates_registration() {
+    let dir = temp_dir("max-bytes");
+    let storage = test_store().await;
+    let cas = Cas::new(dir.path());
+    let mut cfg = config(dir.path());
+    cfg.max_bytes = 64;
+    let registry = registry(storage.clone(), cas.clone(), cfg.clone());
+
+    let error = match registry
+        .register(request(Some(vec![1_u8; 65]), "Too big", None))
+        .await
+    {
+        Ok(_) => panic!("bytes over the artifact cap must be refused"),
+        Err(error) => error,
+    };
+    match error {
+        MnemosError::ArtifactTooLarge {
+            size_bytes,
+            max_bytes,
+        } => {
+            assert_eq!(size_bytes, 65);
+            assert_eq!(max_bytes, 64);
+        }
+        other => panic!("expected ArtifactTooLarge, got {other:?}"),
+    }
+    assert!(cas.scan().expect("scan").is_empty(), "nothing was written");
+
+    let outcome = registry
+        .register(request(Some(vec![1_u8; 64]), "At the cap", None))
+        .await
+        .expect("a payload exactly at the cap is accepted");
+    let row = registry
+        .get(outcome.artifact_id)
+        .await
+        .expect("read artifact")
+        .expect("artifact exists");
+    assert_eq!(row.size_bytes, 64);
 }
