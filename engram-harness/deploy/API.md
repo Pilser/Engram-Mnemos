@@ -103,6 +103,33 @@ whole harness**:
 | `/run/engram/<id>.sock` | `<DATA_DIR>/sockets/<id>.sock` | control — per instance |
 | `/run/wrap/provider.sock` | `<DATA_DIR>/provider.sock` | providers — **shared** |
 
+### `ENGRAM_HARNESS_DATA_DIR` must point somewhere the harness user genuinely owns
+
+Everything above lives under `ENGRAM_HARNESS_DATA_DIR`, and the containers write into it as the
+**image's uid** (10001 for the bundled image), not as the harness user. That asymmetry is fine
+while the harness can still reach the files — and it silently is not, over time.
+
+Point it at a directory the harness user owns. Do **not** point it at `/tmp`, a directory owned
+by root, or a path handed over from another project.
+
+**What goes wrong when it does not own the directory:**
+
+| Symptom | Cause |
+|---|---|
+| `cannot chown <DATA_DIR>/<id> to 10001:10001 (EPERM); falling back to mode 0777` at create | The harness cannot give the data root to the container uid. It opens the tree to `0777` and continues, so nothing fails **yet**. |
+| `rm: cannot remove '<DATA_DIR>/<id>/wal/…sst': Permission denied` | Container-written files belong to uid 10001; the harness user cannot delete them. |
+| `DELETE /instances/<id>` with `purge:true` → `500` | Same cause: `remove_dir_all` fails partway, **after** the container has already been stopped and removed. |
+| The data root keeps growing with no way to reclaim it | Each instance leaves a tree only root can clean. |
+| A re-create on the same id fails or inherits a half-deleted store | The old tree is still there, owned by the previous container. |
+
+The failure is asymmetric on purpose: the harness never deletes data it cannot prove it may
+delete. That protects you from a silent wipe, and it means the directory has to be yours for
+`:purge` to work at all.
+
+**Practical rule:** create the directory before first start, own it as the harness user, and keep
+it on a volume you control. The harness logs the resolved absolute path at boot — check that line,
+because a relative path is resolved once and then never again.
+
 ### The proxy path
 
 Engram never holds a provider key and never dials a provider directly. Every container gets:
@@ -151,11 +178,12 @@ read this as a live probe.
 
 `purge` without a matching `confirm` is `422`. This is the only destructive operation.
 
-> **A purge deletes files written by the container user, so it needs permission to do so.** The
-> Engram process runs as the image uid (10001 by default) and owns everything under the data
-> root. A harness running as a different uid cannot remove those files — `remove_dir_all` fails
-> with `Permission denied` and the delete returns `500`, **after** the container has already been
-> stopped and removed. Run the harness as root, or in the image's group, if you intend to purge.
+> **A purge deletes files written by the container user, so it only works if the harness user owns
+> the data directory.** Engram runs as the image uid (10001 by default) and owns everything under
+> the data root. A harness running as a different uid cannot remove those files — `remove_dir_all`
+> fails with `Permission denied` and the delete returns `500`, **after** the container has already
+> been stopped and removed. See
+> [`ENGRAM_HARNESS_DATA_DIR` must point somewhere the harness user owns](#engram_harness_data_dir-must-point-somewhere-the-harness-user-genuinely-owns).
 >
 > A plain `DELETE` with no `purge` is unaffected: it stops and removes the container and keeps
 > the data root.
