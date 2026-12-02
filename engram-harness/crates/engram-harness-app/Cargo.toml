@@ -1,0 +1,33 @@
+[package]
+name = "engram-harness-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# CI uploads `engram-harness/target/release/engram-harness`, so the binary name
+# and the package name deliberately differ.
+[[bin]]
+name = "engram-harness"
+path = "src/main.rs"
+
+[dependencies]
+engram-harness-domain.workspace = true
+engram-harness-store.workspace = true
+engram-harness-docker.workspace = true
+engram-harness-proxy.workspace = true
+engram-harness-portal.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+dotenvy.workspace = true
+
+[dev-dependencies]
+# Test-only: `InstanceRow::created_at` is a `chrono::DateTime<Utc>`, so a fake
+# row cannot be built without the crate that owns that type. Already a direct
+# dependency of `engram-harness-domain` and `engram-harness-store`, so this adds
+# nothing to the build graph.
+chrono.workspace = true
+
+[lints]
+workspace = true
