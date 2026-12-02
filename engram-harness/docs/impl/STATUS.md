@@ -39,8 +39,8 @@ row; a fake Docker client records the argv a create would produce.
 
 | WP | Invariants | Status | Owner | Notes |
 |---|---|---|---|---|
-| WP-H06 App | I-9 | todo | — | unblocked — H03, H04, H05 done |
-| WP-H07 Verify | I-10 | todo | — | blocked by H06 |
+| WP-H06 App | I-9 | **done** | worker / deepseek-v4.1-flash + main | CI `46791647300` check green, `46792296919` test green (16 passed, 1 ignored). Binary `engram-harness`. Main fixed: unused `Supervisor` import (would fail `clippy -D warnings`), and a reconcile test whose own fixture contradicted its assertion — `reconcile` was right, the test was wrong. |
+| WP-H07 Verify | I-10 | todo | — | unblocked — last WP |
 
 ---
 
