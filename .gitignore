@@ -17,6 +17,7 @@
 !.github/workflows/harness-ci.yml
 !.github/scripts/
 !.github/scripts/deploy-instabox.sh
+!.github/scripts/deploy-instabox.example.sh
 !crates/
 !crates/**
 !tests/
