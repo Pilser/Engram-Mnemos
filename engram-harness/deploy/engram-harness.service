@@ -1,0 +1,42 @@
+[Unit]
+Description=Engram Harness — spawns and supervises isolated Engram containers
+Documentation=file:///opt/engram/API.md
+After=network-online.target kiri.service docker.service
+Wants=network-online.target
+# Kiri or Docker must be up first: the harness binds a provider socket, opens a
+# registry and reconciles containers at boot, so a missing daemon means a
+# pointless restart loop.
+Requires=kiri.service
+
+[Service]
+Type=simple
+# Runs as the login user: it owns /data, and it is in the kiri/docker groups, so
+# it can talk to the engine and clean up container-written files.
+User=user
+Group=user
+EnvironmentFile=/opt/engram/harness.env
+ExecStart=/opt/engram/engram-harness
+WorkingDirectory=/data/engram-harness
+# The harness logs its resolved paths at boot; keep them.
+StandardOutput=append:/data/engram-harness/harness.log
+StandardError=append:/data/engram-harness/harness.log
+Restart=always
+RestartSec=5
+# A restart loop must not spin: after 5 failures in 60s systemd stops trying and
+# `systemctl status` shows why.
+StartLimitBurst=5
+StartLimitIntervalSec=60
+
+# Shutdown: SIGTERM is handled — it stops every owned container, confirms each
+# exit, unlinks the provider socket, then closes the registry. Give it room; a
+# SIGKILL here leaves containers running and a stale socket behind.
+KillSignal=SIGTERM
+TimeoutStopSec=120
+
+# The harness needs no privileges of its own; the docker/kiri socket is group access.
+NoNewPrivileges=true
+PrivateTmp=false
+ProtectHome=false
+
+[Install]
+WantedBy=multi-user.target

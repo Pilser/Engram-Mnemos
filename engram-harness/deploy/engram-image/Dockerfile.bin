@@ -15,9 +15,9 @@
 # cached layer of `engram:deps` and adds one, so a release costs one COPY rather
 # than a 128 MB image push.
 FROM engram:deps
-# `engram:deps` ends with `USER engram:engram`. A COPY lands as root, so chmod
+# `engram:deps` ends with `USER 10001:10001`. A COPY lands as root, so chmod
 # must run as root or it fails with exit 1 as the unprivileged user.
 USER root
 COPY engram /usr/local/bin/engram
 RUN chmod 0755 /usr/local/bin/engram && chown 10001:10001 /usr/local/bin/engram
-USER engram:engram
+USER 10001:10001

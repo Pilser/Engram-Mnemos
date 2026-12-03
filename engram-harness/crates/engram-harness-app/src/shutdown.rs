@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use engram_harness_docker::DockerError;
+use engram_harness_domain::InstanceState;
 use engram_harness_portal::{PortalState, Supervisor};
 use thiserror::Error;
 
@@ -96,6 +97,29 @@ pub async fn shutdown(state: &PortalState) -> Result<ShutdownReport, ShutdownErr
         match remove_socket(&socket) {
             Ok(()) => report.unlinked.push(socket),
             Err(message) => problems.push(message),
+        }
+    }
+
+    // Mark every row we stopped ourselves so boot can tell "the harness stopped
+    // this" from "the container died". Without it the row stays `Running`, the
+    // supervisor's first sweep sees a stopped container with exit 0, reads that
+    // as an operator stop and writes `Failed` — so a restart could never resume
+    // anything, which is exactly what happened on the first deploy.
+    for name in &report.stopped {
+        let Some(row) = rows.iter().find(|row| &row.docker_name == name) else {
+            continue;
+        };
+        if let Err(error) = state
+            .store
+            .mark_state(
+                &row.id,
+                InstanceState::Stopping,
+                Some("stopped by harness shutdown; resumed on next start"),
+                None,
+            )
+            .await
+        {
+            problems.push(format!("could not mark {} stopping: {error}", row.id.as_str()));
         }
     }
 

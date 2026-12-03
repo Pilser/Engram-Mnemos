@@ -26,9 +26,15 @@ API="https://api.instabox.sh"
 # seed relative to itself rather than to the caller's CWD.
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
+# `engram` goes inside the image; `engram-harness` is the service that runs on
+# the host. Both are CI-built; neither is uploaded by hand.
 BIN="${BIN:-target/release/engram}"
-[ -f "$BIN" ] || { echo "missing $BIN — the release build must run first" >&2; exit 1; }
-echo "deploying $(du -h "$BIN" | cut -f1) binary $BIN to $INSTABOX_MACHINE"
+HARNESS_BIN="${HARNESS_BIN:-engram-harness/target/release/engram-harness}"
+TESTKIT_BIN="${TESTKIT_BIN:-engram-harness/target/release/engram-harness-testkit}"
+for f in "$BIN" "$HARNESS_BIN"; do
+  [ -f "$f" ] || { echo "missing $f — the release build must run first" >&2; exit 1; }
+done
+echo "deploying $(du -h "$BIN" | cut -f1) engram + $(du -h "$HARNESS_BIN" | cut -f1) engram-harness to $INSTABOX_MACHINE"
 
 # ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -162,7 +168,12 @@ fi
 
 remote 'sudo mkdir -p /opt/engram/bin && sudo chown $USER /opt/engram/bin && echo ok'
 upload "$BIN" "/opt/engram/engram.new" 0755
-remote 'chmod +x /opt/engram/engram.new && mv /opt/engram/engram.new /opt/engram/engram && /opt/engram/engram --help >/dev/null && echo "binary runs"'
+upload "$HARNESS_BIN" "/opt/engram/engram-harness.new" 0755
+[ -f "$TESTKIT_BIN" ] && upload "$TESTKIT_BIN" "/opt/engram/engram-harness-testkit" 0755 || true
+remote 'mv /opt/engram/engram.new /opt/engram/engram
+        mv /opt/engram/engram-harness.new /opt/engram/engram-harness
+        /opt/engram/engram --help >/dev/null && echo "engram runs"
+        /opt/engram/engram-harness --version && echo "harness runs"'
 
 # ── rebuild the image: staged base first, then the binary layer ──────────────
 #
@@ -183,7 +194,7 @@ upload "$ROOT/engram-harness/deploy/engram-image/Dockerfile.deps" /opt/engram/Do
 
 stamp=$(sha256sum "$ROOT/engram-harness/deploy/engram-image/Dockerfile.deps" | cut -d' ' -f1)
 remote "cat /opt/engram/.deps.stamp 2>/dev/null" > /tmp/deps.stamp 2>/dev/null || true
-if ! remote 'docker image inspect engram:deps >/dev/null 2>&1'; then
+if ! remote 'kiri images | grep -q engram:deps'; then
   rebuild=deps_missing
 elif ! grep -q "${stamp:0:16}" /tmp/deps.stamp 2>/dev/null; then
   rebuild=deps_changed
@@ -194,7 +205,7 @@ fi
 if [ -n "$rebuild" ]; then
   echo "rebuilding engram:deps ($rebuild) — the slow layer, ~2 min"
   upload "$ROOT/models/reranker-seed.json" /opt/engram/reranker-seed.json 0644
-  remote_bg deps 'cd /opt/engram && docker build -f Dockerfile.deps -t engram:deps .'
+  remote_bg deps 'cd /opt/engram && kiri build -f Dockerfile.deps -t engram:deps .'
   remote "echo $stamp > /opt/engram/.deps.stamp"
 else
   echo "engram:deps present and current — reusing cached base"
@@ -204,11 +215,44 @@ fi
 # whose only content is one COPY of a file that does not exist in git.
 #
 # `chmod` runs as USER root, not the image's `engram`: the base ends with
-# `USER engram:engram`, and a COPY lands as root, so an unqualified RUN chmod
+# `USER 10001:10001`, and a COPY lands as root, so an unqualified RUN chmod
 # would execute as `engram` and fail with exit 1.
 remote 'cd /opt/engram && {
-  printf "FROM engram:deps\nUSER root\nCOPY engram /usr/local/bin/engram\nRUN chmod 0755 /usr/local/bin/engram && chown 10001:10001 /usr/local/bin/engram\nUSER engram:engram\n" > Dockerfile.bin
-  docker build -q -f Dockerfile.bin -t engram:local . && docker images engram:local --format "built {{.Repository}}:{{.Tag}} {{.Size}}"
+  printf "FROM engram:deps\nUSER root\nCOPY engram /usr/local/bin/engram\nRUN chmod 0755 /usr/local/bin/engram && chown 10001:10001 /usr/local/bin/engram\nUSER 10001:10001\n" > Dockerfile.bin
+  kiri build -q -f Dockerfile.bin -t engram:local . && kiri images | grep engram:local
 }'
 
 echo "deploy complete: engram:local on $INSTABOX_MACHINE"
+
+# ── install the service ──────────────────────────────────────────────────────
+#
+# The harness must outlive the SSH session and start at boot, so it runs from a
+# systemd unit with an EnvironmentFile — not exported into whatever shell called
+# it. Idempotent: re-running a deploy rewrites the binaries and restarts.
+
+echo "installing the systemd unit"
+upload "$ROOT/engram-harness/deploy/harness.env" /opt/engram/harness.env 0600
+upload "$ROOT/engram-harness/deploy/engram-harness.service" /opt/engram/engram-harness.service 0644
+
+# Provider keys come from the deploy environment, never from the repo. Written
+# into the env file on the machine only, so a restart keeps them.
+for var in OPENAI_API_KEY MNEMOS_DECISION_API_KEY EMBEDDING_BASE_URL; do
+  val="${!var:-}"
+  [ -n "$val" ] || continue
+  remote "sed -i 's|^${var}=.*|${var}=${val}|' /opt/engram/harness.env"
+done
+
+remote 'sudo mkdir -p /data/engram-harness
+        sudo chown "$USER:$USER" /data/engram-harness
+        sudo cp /opt/engram/engram-harness.service /etc/systemd/system/engram-harness.service
+        sudo systemctl daemon-reload
+        sudo systemctl enable engram-harness >/dev/null
+        sudo systemctl restart engram-harness
+        sleep 6
+        systemctl is-active engram-harness
+        sudo systemctl status engram-harness --no-pager | tail -5'
+
+# The service binds port 8787; prove it answers rather than trusting is-active.
+remote 'curl -sf -m 10 http://127.0.0.1:8787/instances >/dev/null && echo "portal answers"'
+
+echo "service installed and running on $INSTABOX_MACHINE"

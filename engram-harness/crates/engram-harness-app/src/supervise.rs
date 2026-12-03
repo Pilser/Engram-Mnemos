@@ -57,6 +57,12 @@ pub enum Decision {
 /// a `Failed` row is waiting for an operator.
 #[must_use]
 pub fn decide(state: InstanceState, observed: &Inspected, attempts: u32) -> Decision {
+    // A row the harness stopped at shutdown is resumed, not treated as a death:
+    // its exit code is 0 precisely because we asked for it, and calling that an
+    // operator stop makes a restart unable to bring anything back.
+    if state == InstanceState::Stopping && !observed.running {
+        return Decision::Restart;
+    }
     if observed.running || !observed.is_exited() {
         return Decision::Leave;
     }
@@ -162,15 +168,22 @@ async fn restart(
     }
 
     // Record the intent before touching the container: a crash mid-restart then
-    // leaves `stopping`, not a stale `running`.
+    // leaves `stopping`, not a stale `running`. A row already in `stopping` is
+    // one the harness stopped at shutdown, so the transition is a no-op the
+    // store would refuse; only write it when it changes anything.
     let stopped_message = exit_text_of(exit_code);
-    if let Err(error) = state
-        .store
-        .mark_state(id, InstanceState::Stopping, Some(&stopped_message), exit_code)
-        .await
-    {
-        eprintln!("engram-harness: supervisor could not mark {} stopping: {error}", id.as_str());
-        return;
+    if !matches!(
+        state.store.get(id).await.ok().flatten().map(|row| row.state),
+        Some(InstanceState::Stopping)
+    ) {
+        if let Err(error) = state
+            .store
+            .mark_state(id, InstanceState::Stopping, Some(&stopped_message), exit_code)
+            .await
+        {
+            eprintln!("engram-harness: supervisor could not mark {} stopping: {error}", id.as_str());
+            return;
+        }
     }
 
     if let Err(error) = state.docker.restart(name).await {

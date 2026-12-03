@@ -175,6 +175,11 @@ pub async fn boot(cfg: HarnessConfig) -> Result<Runtime, BootError> {
         cfg.image.clone(),
         DEFAULT_SOCKET_GROUP,
     );
+    // The spec must mount the *same* socket the proxy bound. Without this it
+    // derived `<data_dir>/provider.sock`, which is a different file whenever the
+    // two are configured separately — the proxy was listening, and every create
+    // still failed with "start the proxy before creating instances".
+    portal_cfg.provider_socket = cfg.provider_socket.clone();
     portal_cfg.bearer = cfg.token.clone();
     // The model set is harness-owned. Read it from this process's environment so
     // every container is told which models to call; leaving it empty makes Engram

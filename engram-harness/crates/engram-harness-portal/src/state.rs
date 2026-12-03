@@ -34,6 +34,12 @@ pub struct PortalConfig {
     pub data_dir: PathBuf,
     /// The one image reference for every instance.
     pub image: String,
+    /// The provider-proxy socket the harness binds and mounts into every
+    /// container. Carried explicitly: deriving it as `<data_dir>/provider.sock`
+    /// silently disagreed with `ENGRAM_HARNESS_PROVIDER_SOCKET`, so the spec
+    /// pointed at a path nothing listened on and every create failed with
+    /// "start the proxy before creating instances" while the proxy was running.
+    pub provider_socket: PathBuf,
     /// Value of `MNEMOS_UNIX_SOCKET_GROUP` inside a container.
     pub socket_group: String,
     /// Portal bearer token. `None` or empty means loopback trust only.
@@ -63,6 +69,7 @@ impl PortalConfig {
     #[must_use]
     pub fn new(data_dir: PathBuf, image: impl Into<String>, socket_group: impl Into<String>) -> Self {
         Self {
+            provider_socket: data_dir.join("provider.sock"),
             data_dir,
             image: image.into(),
             socket_group: socket_group.into(),
@@ -100,7 +107,7 @@ impl PortalConfig {
     /// containers at a socket nothing ever bound.
     #[must_use]
     pub fn provider_socket(&self, _id: &ExternalId) -> PathBuf {
-        self.data_dir.join("provider.sock")
+        self.provider_socket.clone()
     }
 
     /// Whether `path` is inside the configured data dir, so it may be published.
