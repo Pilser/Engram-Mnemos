@@ -27,14 +27,22 @@ API="https://api.instabox.sh"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 # `engram` goes inside the image; `engram-harness` is the service that runs on
-# the host. Both are CI-built; neither is uploaded by hand.
+# the host. Either may be absent when the dispatch selected one target, so each
+# is optional here and the script only uploads what exists — a monorepo that
+# builds one workspace must not fail because the other was not built.
 BIN="${BIN:-target/release/engram}"
 HARNESS_BIN="${HARNESS_BIN:-engram-harness/target/release/engram-harness}"
 TESTKIT_BIN="${TESTKIT_BIN:-engram-harness/target/release/engram-harness-testkit}"
-for f in "$BIN" "$HARNESS_BIN"; do
-  [ -f "$f" ] || { echo "missing $f — the release build must run first" >&2; exit 1; }
-done
-echo "deploying $(du -h "$BIN" | cut -f1) engram + $(du -h "$HARNESS_BIN" | cut -f1) engram-harness to $INSTABOX_MACHINE"
+
+have_engram=0; [ -f "$BIN" ] && have_engram=1
+have_harness=0; [ -f "$HARNESS_BIN" ] && have_harness=1
+if [ "$have_engram" = 0 ] && [ "$have_harness" = 0 ]; then
+  echo "nothing to deploy: neither $BIN nor $HARNESS_BIN exists" >&2
+  exit 1
+fi
+[ "$have_engram" = 1 ] && echo "engram:  $(du -h "$BIN" | cut -f1)"
+[ "$have_harness" = 1 ] && echo "harness: $(du -h "$HARNESS_BIN" | cut -f1)"
+echo "target: $INSTABOX_MACHINE"
 
 # ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -167,13 +175,14 @@ fi
 # ── lay the binary down ──────────────────────────────────────────────────────
 
 remote 'sudo mkdir -p /opt/engram/bin && sudo chown $USER /opt/engram/bin && echo ok'
-upload "$BIN" "/opt/engram/engram.new" 0755
-upload "$HARNESS_BIN" "/opt/engram/engram-harness.new" 0755
+[ "$have_engram" = 1 ] && upload "$BIN" "/opt/engram/engram.new" 0755
+[ "$have_harness" = 1 ] && upload "$HARNESS_BIN" "/opt/engram/engram-harness.new" 0755
 [ -f "$TESTKIT_BIN" ] && upload "$TESTKIT_BIN" "/opt/engram/engram-harness-testkit" 0755 || true
-remote 'mv /opt/engram/engram.new /opt/engram/engram
-        mv /opt/engram/engram-harness.new /opt/engram/engram-harness
-        /opt/engram/engram --help >/dev/null && echo "engram runs"
-        /opt/engram/engram-harness --version && echo "harness runs"'
+# Swap in only what was uploaded; a one-target deploy must not clobber the
+# binary that target did not rebuild.
+[ "$have_engram" = 1 ] && remote 'mv /opt/engram/engram.new /opt/engram/engram && /opt/engram/engram --help >/dev/null && echo "engram runs"'
+[ "$have_harness" = 1 ] && remote 'mv /opt/engram/engram-harness.new /opt/engram/engram-harness && /opt/engram/engram-harness --version && echo "harness runs"'
+true
 
 # ── rebuild the image: staged base first, then the binary layer ──────────────
 #

@@ -23,6 +23,15 @@ on:
         required: false
         default: ''
         type: string
+      target:
+        description: 'For task=release/deploy: which binary to build. `all` builds both.'
+        required: false
+        default: all
+        type: choice
+        options:
+          - all
+          - engram
+          - harness
 
 # Cancel superseded runs on the same ref.
 concurrency:
@@ -135,20 +144,20 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && inputs.task == 'clippy'
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: cargo build (release)
-        if: github.event_name == 'workflow_dispatch' && (inputs.task == 'release' || inputs.task == 'deploy')
+      - name: cargo build (engram)
+        if: github.event_name == 'workflow_dispatch' && (inputs.task == 'release' || inputs.task == 'deploy') && (inputs.target == 'all' || inputs.target == 'engram')
         run: cargo build -p mnemos-app --release
 
       # `deploy` also needs the harness: its binary is the service that runs on
       # the machine, and its testkit is what proves the deployment works. A
       # separate cargo invocation because it is a separate workspace.
-      - name: cargo build (harness, for deploy)
-        if: github.event_name == 'workflow_dispatch' && inputs.task == 'deploy'
+      - name: cargo build (harness)
+        if: github.event_name == 'workflow_dispatch' && inputs.task == 'deploy' && (inputs.target == 'all' || inputs.target == 'harness')
         working-directory: engram-harness
         run: cargo build --workspace --release
 
       - name: Upload engram binary
-        if: github.event_name == 'workflow_dispatch' && (inputs.task == 'release' || inputs.task == 'deploy')
+        if: github.event_name == 'workflow_dispatch' && (inputs.task == 'release' || inputs.task == 'deploy') && (inputs.target == 'all' || inputs.target == 'engram')
         uses: actions/upload-artifact@v4
         with:
           name: engram-linux-x86_64
