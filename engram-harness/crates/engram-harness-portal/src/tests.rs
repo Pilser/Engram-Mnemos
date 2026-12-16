@@ -21,7 +21,6 @@ use crate::create::{create, CreateRequest, CreateResponse};
 use crate::delete::{delete, DeleteOptions};
 use crate::liveness::{liveness_of, refresh_once};
 use crate::passthrough::{forward, status_of_with, UpstreamRequest};
-use crate::refusal::Refusal;
 use crate::routes::InstanceSummary;
 use crate::supervisor::Supervisor;
 use crate::testing::{fast_config, state_with, test_id, FakeContainer, FakeDocker, TempDir};
@@ -138,7 +137,7 @@ async fn status_is_rebuilt_and_opaque_routes_are_verbatim() {
     assert_eq!(view.degraded, Some(false));
     assert!(view.degraded_kinds.is_empty());
     assert_eq!(view.transport.instance_id.as_deref(), Some("modes01"));
-    assert_eq!(view.storage.backend.as_deref(), Some("disk"));
+    assert_eq!(view.storage.ok, Some(true), "storage.ok is the real field");
     assert_eq!(view.last_error, None);
 
     // Only the published keys leave the rebuild. A mirrored payload would carry
