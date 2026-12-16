@@ -176,6 +176,9 @@ read this as a live probe.
 { "purge": true, "confirm": "<id>" }
 ```
 
+The legacy query form `?purge=true&confirm=<id>` is also accepted; when both are
+present the body wins.
+
 `purge` without a matching `confirm` is `422`. This is the only destructive operation.
 
 > **A purge deletes files written by the container user, so it only works if the harness user owns

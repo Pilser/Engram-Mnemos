@@ -404,6 +404,48 @@ async fn an_unknown_id_is_a_named_404() {
     serving.abort();
 }
 
+/// Test 7 — `DELETE /instances/<id>` honours the documented JSON body
+/// (`{"purge":true,"confirm":"<id>"}`), not only the query-string form.
+///
+/// Regression for the observed live behaviour: the body was ignored, so a purge
+/// request silently kept the data root.
+#[tokio::test]
+async fn delete_purge_honours_the_json_body() {
+    let dir = TempDir::new("delete-body");
+    let state = Arc::new(state_with(&dir, Arc::new(FakeDocker::new()), fast_config(&dir)).await);
+    let id = test_id("purgebody1");
+    seed_running(&state, "purgebody1").await;
+    let root = state.cfg.data_root(&id);
+    std::fs::create_dir_all(&root).expect("data root");
+    std::fs::write(root.join("marker"), b"durable").expect("marker");
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind ephemeral");
+    let addr = listener.local_addr().expect("listener addr");
+    let serving = tokio::spawn(async move {
+        let _ = crate::serve::serve(listener, Arc::clone(&state)).await;
+    });
+
+    let body = serde_json::json!({
+        "purge": true,
+        "confirm": id.as_str(),
+    });
+    let (status, response) = request(
+        addr,
+        Method::DELETE,
+        &format!("/instances/{}", id.as_str()),
+        Some(Bytes::from(serde_json::to_vec(&body).expect("json body"))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let value: serde_json::Value = serde_json::from_slice(&response).expect("json body");
+    assert_eq!(value["purged"], serde_json::json!(true), "{value}");
+    assert!(!root.exists(), "the data root must be removed by a body purge");
+
+    serving.abort();
+}
+
 /// A create that cannot reach readiness leaves a `failed` row with the exit code
 /// and the socket error, never a `running` one.
 #[tokio::test]

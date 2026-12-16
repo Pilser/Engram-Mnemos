@@ -127,7 +127,6 @@ async fn dispatch(
 ) -> Result<Response<Body>, Refusal> {
     let method = req.method().clone();
     let path = req.uri().path().to_owned();
-    let query = req.uri().query().map(str::to_owned);
 
     // Auth first: an unauthenticated caller must not learn which ids exist.
     if !is_authorized(&req, state.cfg.bearer.as_deref()) {
@@ -154,7 +153,7 @@ async fn dispatch(
             if method == Method::GET || method == Method::HEAD {
                 detail_route(state, id).await
             } else if method == Method::DELETE {
-                delete_route(state, id, query.as_deref()).await
+                delete_route(state, id, req).await
             } else {
                 Err(method_not_allowed(&method, &path))
             }
@@ -248,9 +247,20 @@ async fn detail_route(state: &PortalState, id: &str) -> Result<Response<Body>, R
 async fn delete_route(
     state: &PortalState,
     id: &str,
-    query: Option<&str>,
+    req: Request<hyper::body::Incoming>,
 ) -> Result<Response<Body>, Refusal> {
-    let options = DeleteOptions::from_query(query)?;
+    // The documented wire form is a JSON body (`{"purge":true,"confirm":"<id>"}`),
+    // and the pre-doc form is query params (`?purge=true&confirm=<id>`). Accept
+    // both; when a body is present it wins over the query.
+    let mut options = DeleteOptions::from_query(req.uri().query())?;
+    let body = read_body(req).await?;
+    if !body.is_empty() {
+        let from_body: DeleteOptions = serde_json::from_slice(&body)
+            .map_err(|error| Refusal::invalid_request(format!("delete body: {error}")))?;
+        if from_body.purge || from_body.confirm.is_some() {
+            options = from_body;
+        }
+    }
     let response: DeleteResponse = delete(state, id, options).await?;
     crate::respond::json_of(StatusCode::OK, &response)
 }
