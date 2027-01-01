@@ -9,9 +9,9 @@ use mnemos_cli::{Cli, ForgetOptions, ForgetTarget, UpdatePatch, UpdateTarget};
 use crate::{
     body_limit::collect_json_body,
     cli_args::{
-        parse_attach, parse_attach_request, parse_document_op, parse_domain_op, parse_feed,
-        parse_find_options, parse_forget, parse_link, parse_links, parse_unlink, parse_update,
-        string_list, DocumentOp, DomainOp,
+        clamp_limit, clamp_offset, parse_attach, parse_attach_request, parse_document_op,
+        parse_domain_op, parse_feed, parse_forget, parse_link, parse_links,
+        parse_unlink, parse_update, string_list, DocumentOp, DomainOp, MAX_RECALL_LIMIT,
     },
     request::{get_bool, get_f64, get_f64_vec, get_str, get_u64},
     response::{json_response, mirror_response, HttpBody},
@@ -107,31 +107,55 @@ pub(crate) async fn execute_cli_value(
             if let Some(document) = document {
                 let at = get_u64(req, "at").map(|value| value as i64);
                 let attach = parse_attach(req);
-                return cli
+                // A chunk inherits its document's domain (the ingestion
+                // pipeline reads it from the Document node); a caller-named
+                // `domain` here would silently fight that, so echo what was
+                // actually stored instead of what was asked for.
+                let (engram_id, chunk_ord) = cli
                     .ingest_chunk(text, document, at, &attach)
                     .await
-                    .map(|(engram_id, chunk_ord)| {
-                        serde_json::json!({"engram_id": engram_id, "chunk_ord": chunk_ord})
-                    })
-                    .map_err(|e| (500, e.to_string()));
+                    .map_err(|e| (500, e.to_string()))?;
+                let stored = cli.engram_domain(engram_id).await.ok().flatten();
+                let mut reply = serde_json::json!({"engram_id": engram_id, "chunk_ord": chunk_ord});
+                if let Some(stored) = stored {
+                    reply["domain"] = serde_json::Value::String(stored);
+                }
+                return Ok(reply);
             }
             let prev_id = get_u64(req, "prev_id").or_else(|| get_u64(req, "seq"));
             let seq_pos = get_u64(req, "seq_pos")
                 .or_else(|| get_u64(req, "pos"))
                 .map(|v| v as i64);
-            // `domain` is accepted here and was silently dropped: a caller that
-            // named a domain got its memory in `unsorted` with HTTP 200 and no
-            // warning, and then could not recall it with that domain.
+            // `domain` is honoured on BOTH the plain and the sequential
+            // path: plain stores it verbatim, sequential lets it override
+            // the predecessor's inherited domain. Omitting it keeps the
+            // documented defaults (`unsorted` plain; inherited sequential).
             let domain = get_str(req, "domain");
+            let sequential = prev_id.is_some();
             let res = if let Some(pid) = prev_id {
-                cli.ingest_sequential(text, Some(pid), seq_pos).await
+                cli.ingest_sequential_with_domain(text, Some(pid), seq_pos, domain.as_deref())
+                    .await
             } else if let Some(domain) = domain.as_deref() {
                 cli.ingest_with_domain(text, Some(domain)).await
             } else {
                 cli.ingest(text).await
             };
-            res.map(|id| serde_json::json!({"engram_id": id}))
-                .map_err(|e| (500, e.to_string()))
+            let id = res.map_err(|e| (500, e.to_string()))?;
+            // Echo where the memory actually landed: read the stored domain
+            // back (one point read) rather than repeating the request, so a
+            // routed/inherited write reports the truth. On a read failure
+            // fall back to the requested domain, then to `unsorted` for a
+            // plain write; a sequential write with neither stays unlabelled
+            // rather than guessing its predecessor's domain.
+            let stored = cli.engram_domain(id).await.ok().flatten();
+            let echoed = stored
+                .or_else(|| domain.map(str::to_string))
+                .or_else(|| (!sequential).then(|| mnemos_core::DOMAIN_UNSORTED.to_string()));
+            let mut reply = serde_json::json!({"engram_id": id});
+            if let Some(echoed) = echoed {
+                reply["domain"] = serde_json::Value::String(echoed);
+            }
+            Ok(reply)
         }
         "recall" => {
             if let Some(sid) = get_u64(req, "follow_seq") {
@@ -165,35 +189,52 @@ pub(crate) async fn execute_cli_value(
                     "recall needs a query: engram recall <query...> [--limit N]".to_string(),
                 ));
             }
-            let limit = get_u64(req, "limit").unwrap_or(5) as usize;
+            let requested_limit = get_u64(req, "limit").unwrap_or(5) as usize;
+            let requested_offset = get_u64(req, "offset").unwrap_or(0) as usize;
+            let limit = clamp_limit(requested_limit, MAX_RECALL_LIMIT);
+            let offset = clamp_offset(requested_offset);
             if limit == 0 {
                 // A bounds answer, not an engine message: the storage layer
                 // returned "non-positive value 0", which is an implementation
                 // detail that will change.
-                return Ok(serde_json::json!({"results": [], "recall_id": serde_json::Value::Null}));
+                return Ok(serde_json::json!({
+                    "results": [], "recall_id": serde_json::Value::Null,
+                    "truncated": false, "limit": limit, "offset": offset,
+                }));
             }
-            // Scope must reach the pipeline. Calling `recall` here would use
-            // `RecallScope::default()`, which admits only `shared` -- and an
-            // ingest with no explicit domain stores the memory in `unsorted`,
-            // so a memory written seconds ago would be filtered out before
-            // scoring. Accepts `domain` (string or CSV) and `cross_domain`.
+            // Scope must reach the pipeline. With no domain named the scope
+            // admits the default buckets (`shared` + `unsorted`), so a
+            // domain-less ingest is visible to a domain-less recall; a
+            // named domain restricts to that list (+ `shared`). Accepts
+            // `domain` (string or CSV) and `cross_domain`.
             let domains = string_list(req, "domain");
             let cross_domain = get_bool(req, "cross_domain").unwrap_or(false);
             // One locked call: the id belongs to *this* recall. Fetching it
             // separately raced, so two concurrent clients were handed the same
             // id and one client's negative reward buried the other's memory.
+            // Over-fetch by one row past the page so `truncated` is measured,
+            // not guessed: the pipeline returns at most the fetch window.
+            let fetch = offset.saturating_add(limit).saturating_add(1);
             let (results, recall_id) = cli
-                .recall_with_domains_and_id(query, limit, domains, cross_domain)
+                .recall_with_domains_and_id(query, fetch, domains, cross_domain)
                 .await
                 .map_err(|e| (500, e.to_string()))?;
-            if results.is_empty() {
+            let has_more = results.len() > offset.saturating_add(limit);
+            let page: Vec<_> = results.into_iter().skip(offset).take(limit).collect();
+            let truncated =
+                has_more || requested_limit > limit || requested_offset > offset;
+            if page.is_empty() {
                 return Ok(serde_json::json!({
                     "results": [],
                     "recall_id": serde_json::Value::Null,
                     "message": "I don't know",
+                    "truncated": truncated, "limit": limit, "offset": offset,
                 }));
             }
-            Ok(serde_json::json!({"results": results, "recall_id": recall_id}))
+            Ok(serde_json::json!({
+                "results": page, "recall_id": recall_id,
+                "truncated": truncated, "limit": limit, "offset": offset,
+            }))
         }
         "reward" => {
             let score = get_f64(req, "score")
@@ -258,11 +299,8 @@ pub(crate) async fn execute_cli_value(
                 .map_err(|e| (500, e.to_string()))
         }
         "links" => {
-            let id = parse_links(req)?;
-            cli.links(id)
-                .await
-                .map(|edges| serde_json::json!({"edges": edges}))
-                .map_err(|e| (500, e.to_string()))
+            let (id, offset, limit) = parse_links(req)?;
+            crate::cli_pages::links_page(cli, id, offset, limit).await
         }
         "update" => {
             let args = parse_update(req)?;
@@ -339,16 +377,16 @@ pub(crate) async fn execute_cli_value(
                 .await
                 .map(|id| serde_json::json!({"domain_id": id}))
                 .map_err(|e| (500, e.to_string())),
-            DomainOp::List { quarantined_only } => cli
-                .domain_list(quarantined_only)
-                .await
-                .map(|domains| serde_json::json!({"domains": domains}))
-                .map_err(|e| (500, e.to_string())),
-            DomainOp::Review { limit } => cli
-                .domain_review(limit)
-                .await
-                .map(|reviews| serde_json::json!({"reviews": reviews}))
-                .map_err(|e| (500, e.to_string())),
+            DomainOp::List {
+                quarantined_only,
+                offset,
+                limit,
+            } => {
+                crate::cli_pages::domain_list_page(cli, quarantined_only, offset, limit).await
+            }
+            DomainOp::Review { limit, offset } => {
+                crate::cli_pages::domain_review_page(cli, limit, offset).await
+            }
             DomainOp::Promote { engram_id, to } => cli
                 .domain_promote(engram_id, &to)
                 .await
@@ -371,10 +409,8 @@ pub(crate) async fn execute_cli_value(
         },
         "feed" => {
             let (document_id, from, limit) = parse_feed(req)?;
-            cli.feed(document_id, from, limit)
-                .await
-                .map(|chunks| serde_json::json!({"chunks": chunks}))
-                .map_err(|e| (500, e.to_string()))
+            let requested_limit = get_u64(req, "limit").unwrap_or(20) as usize;
+            crate::cli_pages::feed_page(cli, document_id, from, limit, requested_limit).await
         }
         "attach" => {
             let request = parse_attach_request(req)?;
@@ -386,13 +422,7 @@ pub(crate) async fn execute_cli_value(
                     (status, e.to_string())
                 })
         }
-        "find" => {
-            let options = parse_find_options(req)?;
-            cli.find_artifacts(options)
-                .await
-                .map(|hits| serde_json::json!({"results": hits}))
-                .map_err(|e| (500, e.to_string()))
-        }
+        "find" => crate::cli_pages::find_page(cli, req).await,
         other => Err((
             400,
             format!(
@@ -441,12 +471,10 @@ mod tests {
 
     /// Regression: the `recall` arm must forward scope.
     ///
-    /// Calling `Cli::recall` instead of `Cli::recall_with_domains` hardcodes
-    /// `RecallScope::default()`, which admits only `shared`. Ingest with no
-    /// explicit domain stores the memory in `unsorted`, so a memory written
-    /// seconds earlier was filtered out before scoring and the caller was told
-    /// "I don't know". Observed against a live daemon: the telemetry showed
-    /// `requested=5 fetched=4 in_scope=0`.
+    /// The scope admits the default buckets (`shared` + `unsorted`) when no
+    /// domain is named, so a memory ingested with no domain (stored in
+    /// `unsorted`) stays visible to a domain-less recall; a named domain
+    /// restricts to that list (+ `shared`).
     #[test]
     fn recall_arm_reads_domain_and_cross_domain() {
         use crate::cli_args::string_list;

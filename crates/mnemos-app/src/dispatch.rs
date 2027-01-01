@@ -107,8 +107,8 @@ pub(crate) async fn dispatch(command: Command) -> i32 {
         }
     };
     match command {
-        Command::Ingest { text, prev_id, seq_pos, document, at, attach } => {
-            memory::dispatch_ingest(&cli, &text, prev_id, seq_pos, document, at, &attach).await
+        Command::Ingest { text, prev_id, seq_pos, document, at, attach, domain } => {
+            memory::dispatch_ingest(&cli, &text, prev_id, seq_pos, document, at, &attach, domain.as_deref()).await
         }
         Command::DocumentCreate { title, description, domain, source_artifact } => {
             document::dispatch_document_create(&cli, &title, &description, &domain, source_artifact)

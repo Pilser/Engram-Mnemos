@@ -265,21 +265,45 @@ The mirror is friendlier for routing and logging because the verb is in the path
 
 | Verb | Fields | Returns |
 |---|---|---|
-| `/ingest` | `text*`, `prev_id?`, `seq_pos?`, `document?`, `at?`, `attach?` | `{engram_id}` |
-| `/recall` | `query*`, `limit?=5`, `domain?`, `follow_seq?`, `depth?`, `dir?` | `{results[], recall_id}` |
+| `/ingest` | `text*`, `prev_id?`, `seq_pos?`, `domain?`, `document?`, `at?`, `attach?` | `{engram_id, domain}` (document chunk adds `chunk_ord`) |
+| `/recall` | `query*`, `limit?=5` (cap 100), `offset?=0` (cap 1000), `domain?`, `cross_domain?`, `follow_seq?`, `depth?`, `dir?` | `{results[], recall_id, truncated, limit, offset}` |
 | `/reward` | `score*` (−1.0..1.0), `recall_id?`, `attributions?` | `{applied:true}` |
 | `/update` | `id*`, `title?`, `description?`, `domain?` | `{updated, reembedded}` |
 | `/link` | `from*`, `to*`, `label*`, `caption?`, `ord?` | `{linked, already, edge_id}` |
 | `/unlink` | `from*`, `to*`, `label*`, `edge_id?` | `{unlinked}` |
-| `/links` | `id*` | `{edges[]}` |
+| `/links` | `id*`, `offset?=0` (cap 1000), `limit?=100` (cap 500) | `{edges[], total, truncated, limit, offset}` |
 | `/forget` | `kind*` (engram\|document\|artifact), `id*`, `hard?`, `delete_bytes?`, `force?` | `{deleted, bytes_deleted, refused}` |
 
 > **`/recall` is not a pure read.** It increments `activation_count` on every returned hit, which
 > feeds the recency signal, and it creates a `recall_id` ledger entry. A caller that recalls but
 > never rewards leaves that attribution unclosed. This is by design — memory learns from use.
 
-> **Scope matters.** An engram ingested with no `domain` lands in `unsorted`. A recall with no
-> `domain` admits only `shared`. Pass `"domain": "unsorted"` to find what you just wrote.
+> **Scope matters.** An engram ingested with no `domain` lands in `unsorted` (plain) or
+> inherits its predecessor's domain (sequential); a document chunk always inherits its
+> document's domain. A recall with no `domain` admits the default buckets — `shared` and
+> `unsorted` — so a domain-less write is visible to a domain-less recall. Naming a
+> `domain` restricts to that domain (+ `shared`); `cross_domain:true` admits everything
+> (except quarantined unless named/bridged). The ingest reply echoes the stored
+> `domain` read back from the node.
+
+#### Page caps and truncation (exact ceilings)
+
+All paged surfaces clamp `limit`/`offset` server-side and report cuts honestly —
+a reply carries `truncated:true` whenever the effective page is smaller than what
+was requested or more rows exist beyond it; nothing is silently cut.
+
+| Surface | `limit` default → cap | `offset` cap | Extra fields |
+|---|---|---|---|
+| `/recall` | 5 → **100** | **1000** | `truncated`, `limit`, `offset` (effective) |
+| `/find` | 5 → **100** | **1000** | `truncated`, `limit`, `offset` |
+| `/links` | 100 → **500** | **1000** | `total`, `truncated`, `limit`, `offset` |
+| `/domain` `list` | 100 → **200** | **1000** | `total`, `truncated`, `limit`, `offset` |
+| `/domain` `review` | 20 → **100** | **1000** | `truncated`, `limit`, `offset` |
+| `/feed` | 20 → **200** | `from` = chunk-ord cursor | `truncated`, `limit`, `from`, `next_from` |
+
+`/update` with a `domain` re-scopes the node (property + exactly-one `InDomain`
+edge rewritten) and replies `{updated, reembedded}`; a domain change does **not**
+re-embed (`reembedded` stays `false` — domain is not part of the embedded text).
 
 ### Documents
 
@@ -288,7 +312,7 @@ The mirror is friendlier for routing and logging because the verb is in the path
 | `/document` (`op=create`) | `title*`, `description?`, `domain?`, `source_artifact?` | `{document_id}` |
 | `/document` (`op=info`) | `id*` | `{document_id, title, domain, chunk_count, next_ord, ord_gaps[], tail_id}` |
 | `/document` (`op=forget`) | `id*`, `hard?` | `{deleted, bytes_deleted, refused}` |
-| `/feed` | `document_id*`, `from?=0`, `limit?=20` | `{chunks[]}` |
+| `/feed` | `document_id*`, `from?=0`, `limit?=20` (cap 200) | `{chunks[], truncated, limit, from, next_from}` |
 
 **To append chunks to a document**, there is no separate route — use `/ingest` with `document`:
 
@@ -320,7 +344,7 @@ soft forget left the text fully recallable. `bytes_deleted` applies to artifacts
 | `/attach` | `description*`, plus **one of** `bytes` / `path` / `link_url` / `link_path`; `title?`, `domain?`, `kind?`, `tags?`, `attach_engram?`, `supersedes?`, `caption?` | `{artifact_id, deduped}` |
 | `POST /artifact` | **raw bytes**, metadata in query params | `{artifact_id, deduped}` |
 | `GET /artifact/<id>/meta` | — | JSON metadata (`/info` is an alias) |
-| `/find` | `query?`, `sha256?`, `limit?=5`, `domain?`, `kind?`, `tag?`, `cross_domain?`, `embedding?` | `{results[]}` |
+| `/find` | `query?`, `sha256?`, `limit?=5` (cap 100), `offset?=0` (cap 1000), `domain?`, `kind?`, `tag?`, `cross_domain?`, `embedding?` | `{results[], truncated, limit, offset}` |
 | `GET /artifact/<id>` | — | raw bytes, or `410` if gone |
 
 ### Uploading bytes — three paths, pick by size
@@ -438,10 +462,32 @@ response is effectively unreachable through this API.
 
 | Verb | Notes |
 |---|---|
-| `/domain` | sub-ops `add`, `list`, `review`, `promote`, `policy`, `quarantine` |
+| `/domain` | sub-ops `add`, `list`, `review`, `promote`, `policy`, `quarantine` (paged list/review — see caps table) |
 | `/setup` | creates indexes; idempotent |
 | `/consolidate` | prune/compress; `aggressive?` |
 | `/status`, `/stats`, `/health` | operational reads |
+
+**Domain sub-op sensitivity** (for caller-side gating):
+
+| Sub-op | Effect | Safe for |
+|---|---|---|
+| `list`, `review` | reads only | read-only callers |
+| `add`, `promote` | creates a domain / moves one engram (+edges) into it | writer (owner) callers |
+| `quarantine`, `policy` | flips recall exclusion / routing thresholds for **everyone** | operator only — never expose to end users |
+
+**`/setup` is automatic.** The daemon bootstraps its vector indexes at provision
+(stamp-guarded, dim-mismatch refuses to start) before it serves anything, so a
+caller never needs to call `/setup`; it remains available as an idempotent repair.
+(`MNEMOS_SETUP_ON_START=0` disables this — the harness never sets it.)
+
+**`/consolidate` defaults to `aggressive:false` on the HTTP/mirror surface** —
+decay/prune only. `aggressive:true` additionally runs mitosis splits, identity
+crystallization and contradiction scans, guarded by a cost check that skips
+concepts whose `source_count` has not grown since the last cycle (steady-state
+aggressive cycles spend ~zero LLM calls). The report is small counters
+(`pruned`, `compressed`, `promoted`, `contradictions_linked`), safe to surface.
+Note the divergence: the local CLI and the background ticker default to
+aggressive — always pass `aggressive` explicitly over HTTP. Gate it writer-only.
 
 ---
 

@@ -19,8 +19,42 @@ fn ingest_joins_words() {
             document: None,
             at: None,
             attach: Vec::new(),
+            domain: None,
         }
     );
+}
+
+#[test]
+fn ingest_domain_flag_parses_plain_and_sequential() {
+    assert_eq!(
+        parse_args(&argv(&["ingest", "--domain", "medicine", "patient", "notes"])),
+        Command::Ingest {
+            text: "patient notes".to_string(),
+            prev_id: None,
+            seq_pos: None,
+            document: None,
+            at: None,
+            attach: Vec::new(),
+            domain: Some("medicine".to_string()),
+        }
+    );
+    assert_eq!(
+        parse_args(&argv(&["ingest", "next", "step", "--seq=7", "--domain=chapters"])),
+        Command::Ingest {
+            text: "next step".to_string(),
+            prev_id: Some(7),
+            seq_pos: None,
+            document: None,
+            at: None,
+            attach: Vec::new(),
+            domain: Some("chapters".to_string()),
+        }
+    );
+    // A document chunk inherits its document's domain; naming one is refused.
+    assert!(matches!(
+        parse_args(&argv(&["ingest", "chunk", "--document", "3", "--domain", "x"])),
+        Command::Invalid { .. }
+    ));
 }
 
 #[test]

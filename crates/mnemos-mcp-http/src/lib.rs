@@ -37,6 +37,7 @@ mod body_limit;
 mod file_body;
 mod client;
 mod cli_args;
+mod cli_pages;
 mod cli_rpc;
 mod mirror;
 mod request;

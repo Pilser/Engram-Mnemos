@@ -24,6 +24,7 @@ pub(crate) fn parse_ingest(rest: &[&str]) -> Command {
     let mut document: Option<u64> = None;
     let mut at: Option<i64> = None;
     let mut attach: Vec<(u64, String)> = Vec::new();
+    let mut domain: Option<String> = None;
     let mut text_parts: Vec<&str> = Vec::new();
     let mut i = 0;
     while i < rest.len() {
@@ -108,6 +109,21 @@ pub(crate) fn parse_ingest(rest: &[&str]) -> Command {
                 Ok(pair) => attach.push(pair),
                 Err(message) => return Command::Invalid { message },
             }
+        } else if w == "--domain" {
+            i += 1;
+            let Some(v) = rest.get(i).filter(|s| !s.trim().is_empty()) else {
+                return Command::Invalid {
+                    message: "--domain needs a slug: engram ingest <text...> [--domain <slug>]".to_string(),
+                };
+            };
+            domain = Some((*v).to_string());
+        } else if let Some(v) = w.strip_prefix("--domain=") {
+            if v.trim().is_empty() {
+                return Command::Invalid {
+                    message: "--domain needs a slug: engram ingest <text...> [--domain <slug>]".to_string(),
+                };
+            }
+            domain = Some(v.to_string());
         } else {
             text_parts.push(w);
         }
@@ -124,6 +140,11 @@ pub(crate) fn parse_ingest(rest: &[&str]) -> Command {
             message: "--document cannot be combined with --seq/--seq-pos: a chunk's position comes from the document".to_string(),
         };
     }
+    if document.is_some() && domain.is_some() {
+        return Command::Invalid {
+            message: "--domain cannot be combined with --document: a chunk inherits its document's domain".to_string(),
+        };
+    }
     if document.is_none() && (at.is_some() || !attach.is_empty()) {
         return Command::Invalid {
             message: "--at and --attach require --document <id>".to_string(),
@@ -136,6 +157,7 @@ pub(crate) fn parse_ingest(rest: &[&str]) -> Command {
         document,
         at,
         attach,
+        domain,
     }
 }
 

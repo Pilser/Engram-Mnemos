@@ -74,8 +74,8 @@ fn daemon_token() -> Option<String> {
 fn daemon_body(command: &Command) -> Option<serde_json::Value> {
     use serde_json::json;
     Some(match command {
-        Command::Ingest { text, prev_id, seq_pos, document, at, attach } => {
-            json!({"command": "ingest", "text": text, "prev_id": prev_id, "seq_pos": seq_pos, "document": document, "at": at, "attach": attach})
+        Command::Ingest { text, prev_id, seq_pos, document, at, attach, domain } => {
+            json!({"command": "ingest", "text": text, "prev_id": prev_id, "seq_pos": seq_pos, "document": document, "at": at, "attach": attach, "domain": domain})
         }
         Command::Recall { query, limit, follow_seq, depth, dir } => {
             json!({"command": "recall", "query": query, "limit": limit, "follow_seq": follow_seq, "depth": depth, "dir": dir})

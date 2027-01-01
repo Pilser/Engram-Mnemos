@@ -26,6 +26,7 @@ mod document;
 #[cfg(test)]
 mod invariant_tests;
 mod ingest;
+mod ingest_importance;
 mod parse;
 mod pipeline;
 mod queries;

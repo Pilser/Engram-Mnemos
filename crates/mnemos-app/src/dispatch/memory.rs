@@ -8,6 +8,7 @@ pub(crate) async fn dispatch_ingest(
     document: Option<u64>,
     at: Option<i64>,
     attach: &[(u64, String)],
+    domain: Option<&str>,
 ) -> i32 {
     // A document chunk carries its own position, so `--document` and
     // `--seq` are mutually exclusive (rejected at parse time).
@@ -19,8 +20,11 @@ pub(crate) async fn dispatch_ingest(
             .map_err(|e| e.to_string()),
         None => {
             let r = match prev_id {
-                Some(pid) => cli.ingest_sequential(text, Some(pid), seq_pos).await,
-                None => cli.ingest(text).await,
+                Some(pid) => {
+                    cli.ingest_sequential_with_domain(text, Some(pid), seq_pos, domain)
+                        .await
+                }
+                None => cli.ingest_with_domain(text, domain).await,
             };
             r.map(|id| id.to_string()).map_err(|e| e.to_string())
         }

@@ -20,6 +20,20 @@ pub(crate) fn get_memory_stats() {
         .returning(["engrams", "concepts", "identities", "contradicted"])
 }
 
+/// Point-read one engram's stored `domain` (for ingest replies that echo
+/// where the memory actually landed).
+#[query]
+pub(crate) fn get_engram_domain(engram_id: i64) {
+    let _ = &engram_id;
+    read_batch()
+        .var_as(
+            "engram",
+            g().n(NodeRef::param("engram_id"))
+                .value_map(Some(vec!["$id", "domain"])),
+        )
+        .returning(["engram"])
+}
+
 /// Fetch concepts with high `source_count` for mitosis splitting.
 #[query]
 pub(crate) fn get_mitosis_candidates_cli(min_source_count: i64) {

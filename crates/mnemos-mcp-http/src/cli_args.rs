@@ -8,6 +8,27 @@ use serde_json::Value;
 
 use crate::request::{get_bool, get_str, get_u64};
 
+/// Hard server-side ceilings for paged surfaces. A requested `limit` above
+/// the cap is clamped to it and the reply carries `truncated: true` — the
+/// cut is never silent. `offset` is clamped the same way.
+pub(crate) const MAX_RECALL_LIMIT: usize = 100;
+pub(crate) const MAX_FIND_LIMIT: usize = 100;
+pub(crate) const MAX_LINKS_LIMIT: usize = 500;
+pub(crate) const MAX_DOMAIN_LIST_LIMIT: usize = 200;
+pub(crate) const MAX_DOMAIN_REVIEW_LIMIT: usize = 100;
+pub(crate) const MAX_FEED_LIMIT: usize = 200;
+pub(crate) const MAX_PAGE_OFFSET: usize = 1_000;
+
+/// Clamp a requested limit to `[0, cap]`.
+pub(crate) fn clamp_limit(requested: usize, cap: usize) -> usize {
+    requested.min(cap)
+}
+
+/// Clamp a requested offset to `[0, MAX_PAGE_OFFSET]`.
+pub(crate) fn clamp_offset(requested: usize) -> usize {
+    requested.min(MAX_PAGE_OFFSET)
+}
+
 // Artifact parsers live in their own module to keep this file under 500
 // lines; re-exported here so `cli_rpc` imports all field parsers from one path.
 pub(crate) use crate::artifact_args::{parse_attach_request, parse_find_options, string_list};
@@ -71,9 +92,16 @@ pub(crate) fn parse_unlink(req: &Value) -> Result<UnlinkArgs, (u16, String)> {
     })
 }
 
-/// `engram links <id>`.
-pub(crate) fn parse_links(req: &Value) -> Result<u64, (u16, String)> {
-    required_u64(req, "id", "links needs {id}: engram links <id>")
+/// `engram links <id> [--offset N] [--limit N]` → `(id, offset, limit)`.
+pub(crate) fn parse_links(req: &Value) -> Result<(u64, usize, usize), (u16, String)> {
+    Ok((
+        required_u64(req, "id", "links needs {id}: engram links <id>")?,
+        clamp_offset(get_u64(req, "offset").unwrap_or(0) as usize),
+        clamp_limit(
+            get_u64(req, "limit").unwrap_or(100) as usize,
+            MAX_LINKS_LIMIT,
+        ),
+    ))
 }
 
 /// `engram update <id> [--title ...] [--description ...] [--domain ...]`.
@@ -174,9 +202,12 @@ pub(crate) enum DomainOp {
     },
     List {
         quarantined_only: bool,
+        offset: usize,
+        limit: usize,
     },
     Review {
         limit: usize,
+        offset: usize,
     },
     Promote {
         engram_id: u64,
@@ -207,9 +238,18 @@ pub(crate) fn parse_domain_op(req: &Value) -> Result<DomainOp, (u16, String)> {
         }),
         "list" => Ok(DomainOp::List {
             quarantined_only: get_bool(req, "quarantined_only").unwrap_or(false),
+            offset: clamp_offset(get_u64(req, "offset").unwrap_or(0) as usize),
+            limit: clamp_limit(
+                get_u64(req, "limit").unwrap_or(100) as usize,
+                MAX_DOMAIN_LIST_LIMIT,
+            ),
         }),
         "review" => Ok(DomainOp::Review {
-            limit: get_u64(req, "limit").unwrap_or(20) as usize,
+            limit: clamp_limit(
+                get_u64(req, "limit").unwrap_or(20) as usize,
+                MAX_DOMAIN_REVIEW_LIMIT,
+            ),
+            offset: clamp_offset(get_u64(req, "offset").unwrap_or(0) as usize),
         }),
         "promote" => Ok(DomainOp::Promote {
             engram_id: required_u64(req, "id", "domain promote needs {id}")?,
@@ -288,7 +328,10 @@ pub(crate) fn parse_feed(req: &Value) -> Result<(u64, usize, usize), (u16, Strin
     Ok((
         required_u64(req, "document_id", "feed needs {document_id}")?,
         get_u64(req, "from").unwrap_or(0) as usize,
-        get_u64(req, "limit").unwrap_or(20) as usize,
+        clamp_limit(
+            get_u64(req, "limit").unwrap_or(20) as usize,
+            MAX_FEED_LIMIT,
+        ),
     ))
 }
 
@@ -296,6 +339,24 @@ pub(crate) fn parse_feed(req: &Value) -> Result<(u64, usize, usize), (u16, Strin
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn page_caps_clamp_limit_and_offset() {
+        assert_eq!(clamp_limit(10_000, MAX_LINKS_LIMIT), MAX_LINKS_LIMIT);
+        assert_eq!(clamp_limit(3, MAX_LINKS_LIMIT), 3);
+        assert_eq!(clamp_offset(99_999), MAX_PAGE_OFFSET);
+        assert_eq!(clamp_offset(7), 7);
+        // Links defaults: offset 0, limit 100.
+        let (id, offset, limit) = parse_links(&json!({"id": 9})).expect("links args");
+        assert_eq!((id, offset, limit), (9, 0, 100));
+        let (id, offset, limit) =
+            parse_links(&json!({"id": 9, "offset": 5, "limit": 10_000})).expect("links args");
+        assert_eq!((id, offset, limit), (9, 5, MAX_LINKS_LIMIT));
+        // Feed cap.
+        let (_, _, feed_limit) =
+            parse_feed(&json!({"document_id": 1, "limit": 10_000})).expect("feed args");
+        assert_eq!(feed_limit, MAX_FEED_LIMIT);
+    }
 
     #[test]
     fn required_fields_are_rejected_with_named_messages() {

@@ -68,6 +68,7 @@ pub(crate) enum Command {
         document: Option<u64>,
         at: Option<i64>,
         attach: Vec<(u64, String)>,
+        domain: Option<String>,
     },
     /// `recall <query...> [--limit N] [--follow-seq <id> --depth N --dir up|down|both]` — recall top-`limit` memories.
     Recall {

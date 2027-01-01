@@ -5,12 +5,21 @@
 /// dominates the vector search's nearest neighbours.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecallScope {
-    /// Empty = no explicit request. Only `shared`/legacy rows are eligible.
+    /// Empty = no explicit request. Default buckets (`shared` legacy rows
+    /// and `unsorted`, where a domain-less ingest lands) are eligible;
+    /// named domains are not.
     pub domains: Vec<String>,
     /// Explicit bridge: every domain is eligible.
     pub cross_domain: bool,
     /// Include reserved `shared` (default true).
     pub include_shared: bool,
+    /// Include reserved `unsorted` when no domain was named (default true).
+    /// This is the least-surprise symmetry with ingest: a memory written
+    /// with no explicit domain lands in `unsorted` and must be visible to a
+    /// recall that also names no domain. An explicit domain list still
+    /// restricts to that list (+ `shared`), so a named-domain recall never
+    /// surfaces uncategorised rows.
+    pub include_unsorted: bool,
     /// Domains whose `Domain.quarantine` is set.
     ///
     /// `Domain.quarantine` was stored and displayed but never read, so a
@@ -27,6 +36,7 @@ impl Default for RecallScope {
             domains: Vec::new(),
             cross_domain: false,
             include_shared: true,
+            include_unsorted: true,
             quarantined: Vec::new(),
         }
     }
@@ -55,6 +65,16 @@ pub fn in_scope(candidate_domain: Option<&str>, scope: &RecallScope) -> bool {
         return true;
     }
     if scope.include_shared && d == mnemos_core::DOMAIN_SHARED {
+        return true;
+    }
+    // No domain named: the default buckets (shared above, unsorted here)
+    // are eligible, so a domain-less ingest is visible to a domain-less
+    // recall. A named list above already returned, so this never widens
+    // an explicit-domain recall.
+    if scope.include_unsorted
+        && scope.domains.is_empty()
+        && d == mnemos_core::DOMAIN_UNSORTED
+    {
         return true;
     }
     false
@@ -94,7 +114,17 @@ mod tests {
         assert!(in_scope(None, &default), "legacy rows act as shared");
         assert!(in_scope(Some(mnemos_core::DOMAIN_SHARED), &default));
         assert!(!in_scope(Some("medicine"), &default));
-        assert!(!in_scope(Some(mnemos_core::DOMAIN_UNSORTED), &default));
+        // Domain-less recall admits `unsorted`: that is where a domain-less
+        // ingest lands, so write-then-read with no domain must see it.
+        assert!(in_scope(Some(mnemos_core::DOMAIN_UNSORTED), &default));
+        // ...but a named-domain recall must NOT surface uncategorised rows.
+        assert!(!in_scope(
+            Some(mnemos_core::DOMAIN_UNSORTED),
+            &RecallScope {
+                domains: vec!["medicine".to_string()],
+                ..RecallScope::default()
+            }
+        ));
         assert!(in_scope(
             Some("medicine"),
             &RecallScope {

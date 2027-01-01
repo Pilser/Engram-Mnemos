@@ -5,7 +5,7 @@ use mnemos_retrieval::{RecallScope, SequenceWalk};
 use crate::parse::{
     count_binding, render_legacy_annotation, render_row_annotation, seq_flat_enabled,
 };
-use crate::queries::get_memory_stats;
+use crate::queries::{get_engram_domain, get_memory_stats};
 use crate::Cli;
 
 impl Cli {
@@ -86,6 +86,55 @@ impl Cli {
         self.ingestion
             .ingest_sequential(text, EngramType::Episodic, None, prev_id, seq_pos)
             .await
+    }
+
+    /// Sequential ingest with an optional explicit domain override.
+    ///
+    /// `Some(slug)` is stored verbatim and wins over the predecessor's
+    /// domain; `None` inherits the predecessor's domain (or `unsorted`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MnemosError`] when any ML provider fails or HelixDB fails.
+    pub async fn ingest_sequential_with_domain(
+        &self,
+        text: &str,
+        prev_id: Option<EngramId>,
+        seq_pos: Option<i64>,
+        domain: Option<&str>,
+    ) -> Result<EngramId> {
+        self.ingestion
+            .ingest_sequential_with_domain(
+                text,
+                EngramType::Episodic,
+                None,
+                prev_id,
+                seq_pos,
+                domain.map(str::to_string),
+            )
+            .await
+    }
+
+    /// The stored domain of one engram, if the node exists and carries one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MnemosError`] on id overflow, query build or transport failure.
+    pub async fn engram_domain(&self, engram_id: EngramId) -> Result<Option<String>> {
+        let node_id = crate::cli::to_i64(engram_id, "engram id")?;
+        let request = get_engram_domain(node_id).map_err(crate::cli::storage_error)?;
+        let response = self.send(request).await?;
+        let row = response
+            .get("engram")
+            .and_then(|v| match v {
+                serde_json::Value::Array(items) => items.first(),
+                other => Some(other),
+            });
+        Ok(row
+            .and_then(|r| r.get("domain"))
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string))
     }
 
     /// Sequential info for one engram (best-effort, via retrieval pipeline).
@@ -239,6 +288,7 @@ impl Cli {
             domains,
             cross_domain,
             include_shared: true,
+            include_unsorted: true,
             // Quarantine is read here, at the one place a recall scope is
             // built for the HTTP and mirror surfaces. A failure to list
             // domains must not fail the recall: it degrades to no exclusions,
@@ -287,6 +337,7 @@ impl Cli {
                 domains,
                 cross_domain,
                 include_shared: true,
+                include_unsorted: true,
                 quarantined: self.quarantined_domains().await,
             },
         )

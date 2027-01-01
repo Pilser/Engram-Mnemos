@@ -105,45 +105,6 @@ impl IngestionPipeline {
         id
     }
 
-    /// Ingest one memory with an optional importance override.
-    ///
-    /// `Some(v)` clamps `v` into `[0, 1]` and skips the scorer LLM call;
-    /// `None` scores via [`ImportanceScorer`] (the Tool-Call-Protocol
-    /// `store` `auto` path; explicit `low`/`medium`/`high` map to
-    /// `0.2`/`0.5`/`0.85` at the caller and arrive here as `Some`).
-    /// The outcome (ok + engram id in detail, or err) is recorded via
-    /// `mnemos_telemetry::global` (`"mnemos-ingestion"` / `"ingest"`).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`mnemos_core::MnemosError`] when any ML provider fails or
-    /// when a `HelixDB` request fails or its response lacks a node `$id`.
-    pub async fn ingest_with_importance(
-        &self,
-        text: &str,
-        engram_type: EngramType,
-        importance: Option<f64>,
-    ) -> mnemos_core::Result<EngramId> {
-        let outcome = self
-            .ingest_inner(text, engram_type, importance, SeqFields::default())
-            .await;
-        match &outcome {
-            Ok(id) => mnemos_telemetry::global().record(
-                "mnemos-ingestion",
-                "ingest",
-                true,
-                &format!("engram_id={id}"),
-            ),
-            Err(error) => mnemos_telemetry::global().record(
-                "mnemos-ingestion",
-                "ingest",
-                false,
-                &error.to_string(),
-            ),
-        }
-        outcome
-    }
-
     /// Ingest one memory as part of a sequential/story chain.
     ///
     /// When `prev_id` is `Some`, a `TemporalSequence` edge `prev → new` is
@@ -167,13 +128,38 @@ impl IngestionPipeline {
         prev_id: Option<EngramId>,
         seq_pos: Option<i64>,
     ) -> mnemos_core::Result<EngramId> {
+        self.ingest_sequential_with_domain(text, engram_type, importance, prev_id, seq_pos, None)
+            .await
+    }
+
+    /// Sequential ingest with an optional explicit domain override.
+    ///
+    /// `Some(slug)` is stored verbatim and wins over the predecessor's
+    /// domain; `None` keeps today's behaviour (inherit the predecessor's
+    /// domain, or `unsorted` for a standalone write).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MnemosError`] when any ML provider fails, storage fails, or
+    /// the `TemporalSequence` edge write fails.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn ingest_sequential_with_domain(
+        &self,
+        text: &str,
+        engram_type: EngramType,
+        importance: Option<f64>,
+        prev_id: Option<EngramId>,
+        seq_pos: Option<i64>,
+        domain: Option<String>,
+    ) -> mnemos_core::Result<EngramId> {
         // Resolve the predecessor's state BEFORE writing, so the node and the
         // edge agree. A standalone ingest has no head: leaving `seq_head`
         // absent keeps it from looking like a one-element chain.
-        let (head, pos, domain) = match prev_id {
+        let (head, pos, inherited) = match prev_id {
             Some(prev) => self.seq_state(prev).await?,
             None => (None, 0_i64, None),
         };
+        let domain = domain.or(inherited);
         let new_id = self
             .ingest_inner(
                 text,
